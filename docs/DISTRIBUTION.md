@@ -69,12 +69,14 @@ App 专用密码不是 Apple ID 的登录密码；之前给 MeiPic / MeiPDF 生�
 
 ### 当前状态（2026-12-05）
 
-- GitHub **尚未**配置这 4 个 secrets，所以 v1.5.0 / v1.5.1 的 DMG 是 ad-hoc 签名；
-  配置后，从下一个标签起自动变为正式签名。
-- 本机钥匙串里有 `Developer ID Application: Income Mei (8KV7MAV54M)`（有效期至 2027-02-01）。
-- 本机原先的公证凭据 profile `notary-meimacplus` 已不在钥匙串里（`xcrun notarytool history`
-  报 `No Keychain password item found`）；走下面的本地流程前需重新 `store-credentials`
-  （Apple ID + App 专用密码即可，见下方第 2 步）。
+- GitHub **已配置**这 4 个 secrets，预演已产出 Developer ID 签名 + 公证的 DMG：97 个 Mach-O
+  文件全部由 Developer ID Application 签名、无一 ad-hoc，app 与 DMG 的 Gatekeeper 判定均为
+  `accepted source=Notarized Developer ID`。
+- v1.5.0 / v1.5.1 是在这之前发的，仍是 ad-hoc 签名；从下一个标签起为正式签名。
+- 签名证书 `Developer ID Application: Income Mei (8KV7MAV54M)` **有效期至 2027-02-01**：到期前需在
+  开发者后台重新签发，导出新的 `.p12` 后更新 `MACOS_CERTIFICATE_P12_BASE64`（及密码 secret）。
+- 本地备选路径用的公证凭据 profile `notary-meimacplus` 不在本机钥匙串里；走本地流程前需重新
+  `store-credentials`（Apple ID + App 专用密码即可，见下方第 2 步）。
 
 ## 本地签名与公证（备选路径）
 
