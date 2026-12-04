@@ -52,17 +52,24 @@ Lua 脚本能力内嵌了 [Hammerspoon](https://www.hammerspoon.org) 1.1.1 的�
 
 ### Lua 脚本扩展（Hammerspoon 兼容）
 
-- **完整 hs.* 运行时**：内嵌 Hammerspoon 官方 Lua 运行时（LuaSkin + 86 个原生模块），
-  你的 `init.lua` 与 Spoons 直接可用——窗口管理、快捷键、事件自动化、菜单栏、通知……
-  生态与社区脚本全部兼容。API 文档：[hammerspoon.org/docs](https://www.hammerspoon.org/docs/)
+- **完整 hs.* 运行时**：内嵌 Hammerspoon 官方 Lua 运行时（LuaSkin + 全部 92 个原生模块，
+  不裁剪——网络、WebView、MIDI、串口等一个不少），你的 `init.lua` 与 Spoons 直接可用——
+  窗口管理、快捷键、事件自动化、菜单栏、通知……生态与社区脚本全部兼容。
+  API 文档：[hammerspoon.org/docs](https://www.hammerspoon.org/docs/)（应用内也有脚本帮助窗口）。
+- **脚本目录兼容 Hammerspoon**：默认直接读取 `~/.hammerspoon`（原样复用，不写入）；
+  没有该目录时使用 `~/Library/Application Support/MeiMacPlus/Scripts/`，并生成带注释的示例
+  `init.lua`；可在设置里换成任意目录（含隐藏文件夹）并记住，改动即时生效。
+- **脚本帮助窗口**：内置入门指南、模块总览、完整 API 参考与官方 Spoon 说明，
+  全部带中文翻译，可检索；与内嵌运行时版本严格一致。
+- **内置官方 Spoon 库**：89 个官方 Spoon 全部内置、默认关闭。在设置 → 脚本里按需开启，
+  每个都有中文使用说明；快捷键型 Spoon 可直接在表格里配置修饰键与按键，改动即时生效。
 - **脚本控制台**：实时日志流 + REPL 输入行，随时试代码、看报错；`hs.openConsole()` 可直达。
 - **一键重载**：菜单栏或设置里重载脚本（等价 `hs.reload()`）。
-- **默认关闭**：在设置 → 脚本中开启；首次开启会在
-  `~/Library/Application Support/MeiMacPlus/Scripts/` 生成带注释的示例 `init.lua`。
-- **已知限制（1.5.0）**：以下模块未内置（其原生库未随运行时分发，后续版本再补）：
-  `hs.socket`、`hs.websocket`、`hs.http`、`hs.httpserver`、`hs.midi`、`hs.serial`、
-  `hs.webview`、`hsdocs`；`hs.urlevent` 的文件打开转发未实现（URL scheme 正常）。
-  需要网络请求时可用 `hs.task` + `curl` 替代。
+- **行为选项**：Dock 图标、菜单栏图标、控制台置顶，对应 Hammerspoon 偏好设置里的同名开关。
+- **自动化入口**：`hammerspoon://` 与 `meimacplus://` URL scheme、系统服务
+  「Send to MeiMacPlus」（把选中文本交给脚本）、AppleScript 的 `execute lua code`
+  （需脚本里先 `hs.allowAppleScript(true)`）。
+- **默认关闭**：在设置 → 脚本中开启。
 - **权限归属**：脚本触发的系统权限弹窗（辅助功能/屏幕录制等）以 MeiMacPlus 名义出现，
   与你已授权的 Hammerspoon 互不影响。
 - 与 Hammerspoon 同时运行时全局快捷键可能冲突（Carbon 注册互斥），启动时会提醒。
