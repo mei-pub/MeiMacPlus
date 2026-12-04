@@ -116,16 +116,19 @@ jobs:
           tail -25 build/unit-tests.log
           exit $status
 
-      - name: Test failure details
-        if: failure()
+      - name: Test result
+        if: always()
         run: |
           # xcodebuild's console output on CI carries neither assertion
           # messages nor the test process's stdout — those live only in the
-          # .xcresult bundle. Print them, or every CI failure is a guess.
+          # .xcresult bundle. Print the counts on every run (a skipped test
+          # hides a test), and whatever failed or skipped with its reason.
           XCR=$(ls -dt build/DerivedData/Logs/Test/*.xcresult 2>/dev/null | head -1 || true)
           [ -n "$XCR" ] || { echo "no .xcresult bundle found"; exit 0; }
           xcrun xcresulttool get test-results summary --path "$XCR" \
             > build/test-summary.json || exit 0
+          xcrun xcresulttool get test-results tests --path "$XCR" \
+            > build/test-details.json || true
           python3 - <<'PY' || true
           import json
           summary = json.load(open("build/test-summary.json"))
@@ -136,6 +139,23 @@ jobs:
           for failure in summary.get("testFailures", []):
               print(f"FAILED {failure.get('targetName')}.{failure.get('testName')}")
               print(f"  {failure.get('failureText')}")
+
+          # The summary omits skipped tests; their reasons are in the tree.
+          def report(node):
+              if isinstance(node, dict):
+                  if node.get("nodeType") == "Test Case" and node.get("result") != "Passed":
+                      reason = next((child.get("name", "") for child in node.get("children", [])
+                                     if child.get("nodeType") in ("Skip Message", "Failure Message")), "")
+                      print(f"{node.get('result').upper()} {node.get('nodeIdentifier')}: {reason}")
+                  for value in node.values():
+                      report(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      report(value)
+          try:
+              report(json.load(open("build/test-details.json")))
+          except (ValueError, OSError) as error:
+              print(f"(no per-test details: {error})")
           PY
 
       - name: Upload test log
@@ -146,6 +166,7 @@ jobs:
           path: |
             build/unit-tests.log
             build/test-summary.json
+            build/test-details.json
             build/DerivedData/Logs/Test/*.xcresult
           if-no-files-found: ignore
 
