@@ -8,15 +8,17 @@ name: release
 #   use it as a pre-flight before tagging.
 #
 # Signing: without secrets the app is ad-hoc signed (first launch needs
-# right-click → Open). With the five secrets below — all five or none — the
-# app and the DMG get Developer ID signing + notarization + stapling:
-#   MACOS_CERTIFICATE       base64-encoded .p12 of "Developer ID Application"
-#                           (NOT "Apple Distribution" / Mac App Store)
-#   MACOS_CERTIFICATE_PWD   that .p12's password
-#   APPLE_NOTARY_KEY        App Store Connect API key (.p8), base64
-#   APPLE_NOTARY_KEY_ID     its Key ID
-#   APPLE_NOTARY_ISSUER_ID  its Issuer ID
-# Step by step: docs/DISTRIBUTION.md → "CI 自动发布".
+# right-click → Open). With the four secrets below — all four or none — the
+# app and the DMG get Developer ID signing + notarization + stapling.
+# These are the same four secrets MeiPic and MeiPDF use:
+#   MACOS_CERTIFICATE_P12_BASE64  base64 of a "Developer ID Application" .p12
+#                                (NOT "Apple Distribution" / Mac App Store)
+#   MACOS_CERTIFICATE_PASSWORD    that .p12's password
+#   APPLE_ID                     the developer's Apple ID (notarization)
+#   APPLE_APP_PASSWORD           an app-specific password for that Apple ID
+# The Team ID is read off the signing certificate; it needs no secret.
+# One command sets all four: scripts/set_ci_secrets.sh. Step by step:
+# docs/DISTRIBUTION.md → "CI 自动发布".
 
 on:
   push:
@@ -48,17 +50,16 @@ jobs:
       - name: Detect signing secrets
         id: secrets
         env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          # All five or none. A half-configured repo must fail here, naming
+          # All four or none. A half-configured repo must fail here, naming
           # what is missing — not deep inside codesign, or worse, silently
           # shipping an ad-hoc build as if it were signed.
-          names=(MACOS_CERTIFICATE MACOS_CERTIFICATE_PWD APPLE_NOTARY_KEY \
-            APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID)
+          names=(MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD \
+            APPLE_ID APPLE_APP_PASSWORD)
           missing=()
           for name in "${names[@]}"; do
             [ -n "${!name}" ] || missing+=("$name")
@@ -70,25 +71,28 @@ jobs:
             echo "has=false" >> "$GITHUB_OUTPUT"
             echo "No signing secrets found — building ad-hoc signed."
           else
-            echo "::error::Signing is half-configured — missing repo secrets: ${missing[*]}. Set all five (docs/DISTRIBUTION.md → CI 自动发布) or none."
+            echo "::error::Signing is half-configured — missing repo secrets: ${missing[*]}. Set all four (docs/DISTRIBUTION.md → CI 自动发布) or none."
             exit 1
           fi
 
       - name: Import signing certificate
         if: steps.secrets.outputs.has == 'true'
         env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
           CERT=$(mktemp /tmp/certificate.XXXXXX.p12)
-          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$CERT"
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERT"
           security create-keychain -p build build.keychain-db
           # A fresh keychain locks itself after a few idle minutes, and the
           # unit tests + Release build run between import and signing.
           security set-keychain-settings -lut 21600 build.keychain-db
           security unlock-keychain -p build build.keychain-db
           security import "$CERT" -k build.keychain-db \
-            -P "$MACOS_CERTIFICATE_PWD" -T /usr/bin/codesign
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign || {
+            echo "::error::Could not import the .p12: MACOS_CERTIFICATE_PASSWORD does not fit MACOS_CERTIFICATE_P12_BASE64 (the password is the one set when that file was exported)."
+            exit 1
+          }
           security set-key-partition-list -S apple-tool:,apple: -k build build.keychain-db
           security list-keychains -d user -s build.keychain-db \
             $(security list-keychains -d user | grep -v build.keychain-db | tr -d '"')
@@ -98,7 +102,7 @@ jobs:
           # notarization; an "Apple Distribution" (Mac App Store) .p12 would
           # otherwise fail later with a blank identity.
           security find-identity -v -p codesigning | grep -q "Developer ID Application" || {
-            echo "::error::The MACOS_CERTIFICATE .p12 holds no 'Developer ID Application' identity. Export the Developer ID Application certificate (docs/DISTRIBUTION.md → CI 自动发布)."
+            echo "::error::The .p12 in MACOS_CERTIFICATE_P12_BASE64 holds no 'Developer ID Application' identity. Export the Developer ID Application certificate (docs/DISTRIBUTION.md → CI 自动发布)."
             exit 1
           }
 
@@ -195,17 +199,25 @@ jobs:
       - name: Notarize & staple
         if: steps.secrets.outputs.has == 'true'
         env:
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -o pipefail   # notarytool's status must survive `| tee`
           APP=build/DerivedData/Build/Products/Release/MeiMacPlus.app
-          mkdir -p ~/.appstoreconnect/private_keys
-          printf '%s' "$APPLE_NOTARY_KEY" | base64 --decode \
-            > ~/.appstoreconnect/private_keys/AuthKey_${APPLE_NOTARY_KEY_ID}.p8
+          # The team is whichever one the signing certificate belongs to.
+          TEAM=$(codesign -dvv "$APP" 2>&1 | awk -F= '/^TeamIdentifier=/ {print $2; exit}')
+          [ -n "$TEAM" ] && [ "$TEAM" != "not set" ] || {
+            echo "::error::no TeamIdentifier on the signed app — was it re-signed with the Developer ID certificate?"
+            exit 1
+          }
+          # store-credentials checks the Apple ID and the app-specific
+          # password with Apple right away, so a typo fails here — not in
+          # the middle of a submission.
           xcrun notarytool store-credentials notary-ci \
-            --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID"
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$TEAM" || {
+            echo "::error::Apple rejected the notarization credentials: check APPLE_ID and APPLE_APP_PASSWORD (an app-specific password from account.apple.com, not the Apple ID password)."
+            exit 1
+          }
           ditto -c -k --keepParent "$APP" build/for-notary.zip
           status=0
           xcrun notarytool submit build/for-notary.zip --keychain-profile notary-ci --wait \

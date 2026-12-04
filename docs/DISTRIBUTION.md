@@ -14,23 +14,37 @@ git tag vX.Y.Z && git push origin vX.Y.Z    # 预演通过后再正式发布
 ### 签名模式
 
 - **没配密钥**：ad-hoc 签名，用户首次打开需右键 → 打开。
-- **配齐下面 5 个 repo secrets**：Developer ID 签名 + 公证 + 装订（app 和 DMG 都做），
+- **配齐下面 4 个 repo secrets**：Developer ID 签名 + 公证 + 装订（app 和 DMG 都做），
   用户拿到即可直接打开。
 - **只配了一部分**：流水线在第一步就报错并列出缺哪几个——不会悄悄退回 ad-hoc。
 
+与 MeiPic / MeiPDF 用的是**同名的 4 个 secret**；Team ID 从证书里读，不需要配。
+
 | Secret | 内容 |
 | --- | --- |
-| `MACOS_CERTIFICATE` | **Developer ID Application** 证书的 `.p12`，base64 编码 |
-| `MACOS_CERTIFICATE_PWD` | 该 `.p12` 的导出密码 |
-| `APPLE_NOTARY_KEY` | App Store Connect API 密钥（`.p8`）的 base64 |
-| `APPLE_NOTARY_KEY_ID` | 该密钥的 Key ID |
-| `APPLE_NOTARY_ISSUER_ID` | 该密钥的 Issuer ID |
+| `MACOS_CERTIFICATE_P12_BASE64` | **Developer ID Application** 证书的 `.p12`，base64 编码 |
+| `MACOS_CERTIFICATE_PASSWORD` | 该 `.p12` 的导出密码 |
+| `APPLE_ID` | 开发者 Apple ID 邮箱（公证用） |
+| `APPLE_APP_PASSWORD` | 该 Apple ID 的 App 专用密码（公证用；account.apple.com → 登录与安全 → App 专用密码） |
 
 ### 配置步骤（一次性）
 
-**1. 证书**——必须是 `Developer ID Application`。`Apple Distribution`（Mac App Store 分发）
-那一类证书不能给 DMG 签名，流水线导入后会直接报错。先确认手上的 `.p12` 是哪一种
-（会提示输入该文件的密码）：
+一条命令，按提示输入三样东西——`.p12` 的导出密码、Apple ID、App 专用密码：
+
+```bash
+scripts/set_ci_secrets.sh "/path/to/DeveloperID.p12"
+```
+
+脚本会先用密码打开 `.p12`，确认它确实是 `Developer ID Application`（不是就直接报错，
+什么都不上传），再把 4 个 secret 经管道写进 GitHub——不落盘、不进命令行、不打印。
+App 专用密码不是 Apple ID 的登录密码；之前给 MeiPic / MeiPDF 生成过的那个只要没吊销
+就还能用。
+
+也可以在仓库页 **Settings → Secrets and variables → Actions** 手动添加这 4 个；
+证书的 base64 用 `/usr/bin/base64 -i /path/to/DeveloperID.p12 | pbcopy` 复制。
+
+**关于证书**：必须是 `Developer ID Application`。`Apple Distribution`（Mac App Store 分发）
+那一类证书不能给 DMG 签名。手动确认一张 `.p12` 是哪一种（会提示输入该文件的密码）：
 
 ```bash
 /usr/bin/openssl pkcs12 -in "/path/to/cert.p12" -nokeys | /usr/bin/openssl x509 -noout -subject
@@ -47,33 +61,20 @@ git tag vX.Y.Z && git push origin vX.Y.Z    # 预演通过后再正式发布
 不要对整个登录钥匙串用 `security export -t identities`：那会把其中的**全部**私钥
 （连 App Store 证书的也算上）打进同一个文件。
 
-**2. 公证密钥**——App Store Connect → 用户和访问 → Integrations（集成）→
-App Store Connect API → Team Keys → 生成密钥（权限至少 Developer）。
-下载 `AuthKey_<KeyID>.p8`（**只能下载这一次**），并记下页面上的 Key ID 与 Issuer ID。
+### 预演
 
-**3. 写入 GitHub secrets**（密码一律交互输入，不进命令历史）：
-
-```bash
-R=mei-pub/MeiMacPlus
-base64 -i /path/to/DeveloperID.p12 | gh secret set MACOS_CERTIFICATE -R $R
-gh secret set MACOS_CERTIFICATE_PWD -R $R             # 输入 .p12 的密码
-base64 -i ~/Downloads/AuthKey_XXXXXX.p8 | gh secret set APPLE_NOTARY_KEY -R $R
-gh secret set APPLE_NOTARY_KEY_ID -R $R -b <KeyID>
-gh secret set APPLE_NOTARY_ISSUER_ID -R $R -b <IssuerID>
-gh secret list -R $R                                # 应列出这 5 个
-```
-
-**4. 预演一次**：`gh workflow run release.yml --ref main`，日志里应依次出现
+配好后先 `gh workflow run release.yml --ref main`（不发版），日志里应依次出现
 `Signing secrets found` → `signed: … Mach-O files, none ad-hoc` → `Accepted submission` →
 `accepted source=Notarized Developer ID`。此后打的每个标签都是正式签名的包。
 
 ### 当前状态（2026-12-05）
 
-- GitHub **尚未**配置这 5 个 secrets，所以 v1.5.0 / v1.5.1 的 DMG 是 ad-hoc 签名；
+- GitHub **尚未**配置这 4 个 secrets，所以 v1.5.0 / v1.5.1 的 DMG 是 ad-hoc 签名；
   配置后，从下一个标签起自动变为正式签名。
 - 本机钥匙串里有 `Developer ID Application: Income Mei (8KV7MAV54M)`（有效期至 2027-02-01）。
 - 本机原先的公证凭据 profile `notary-meimacplus` 已不在钥匙串里（`xcrun notarytool history`
-  报 `No Keychain password item found`）；走下面的本地流程前需重新 `store-credentials`。
+  报 `No Keychain password item found`）；走下面的本地流程前需重新 `store-credentials`
+  （Apple ID + App 专用密码即可，见下方第 2 步）。
 
 ## 本地签名与公证（备选路径）
 
@@ -95,13 +96,10 @@ gh secret list -R $R                                # 应列出这 5 个
 export SIGN_IDENTITY="Developer ID Application: YOUR NAME (TEAMID)"
 export SIGN_TEAM="TEAMID"
 
-# 方式 A：公证凭据用 App Store Connect API Key（推荐，CI 友好）
-#   在 appstoreconnect.apple.com → Users and Access → Integrations → Team Keys 创建
+# 公证凭据：Apple ID + App 专用密码（与 CI 同一套；account.apple.com → 登录与安全 → App 专用密码）
 export NOTARY_PROFILE="notary-meimacplus"   # xcrun notarytool store 的 profile 名
-#   注：MeiQuitManage 时代的 profile 名为 notary-meiquit；改名后首次发布需
-#   重新 store-credentials，或临时用 NOTARY_PROFILE=notary-meiquit 覆盖。
 xcrun notarytool store-credentials "$NOTARY_PROFILE" \
-  --key AuthKey_XXXXXXXXXX.p8 --key-id KEYID --issuer ISSUER
+  --apple-id you@example.com --team-id "$SIGN_TEAM" --password xxxx-xxxx-xxxx-xxxx
 
 ./scripts/sign_and_notarize.sh
 ```
@@ -117,8 +115,9 @@ MeiHSRuntime.dylib、hs 命令行工具、特权助手 `Contents/Library/LaunchD
 `get-task-allow` 原样保留。助手的 XPC 客户端校验基于"签名有效 + 指定标识符"，
 Developer ID 与本机信任的自签名开发证书都能通过。
 
-（方式 B：用 Apple ID 双因子公证：`xcrun notarytool store-credentials
-meimacplus --apple-id you@example.com --team-id TEAMID --password app-specific-password`）
+（另一种：App Store Connect API 密钥——appstoreconnect.apple.com → Users and Access →
+Integrations → Team Keys——`xcrun notarytool store-credentials meimacplus --key AuthKey_KEYID.p8
+--key-id KEYID --issuer ISSUER`。）
 
 ### 3. 分发校验
 
