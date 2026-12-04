@@ -85,12 +85,37 @@ jobs:
           tail -25 build/unit-tests.log
           exit $status
 
+      - name: Test failure details
+        if: failure()
+        run: |
+          # xcodebuild's console output on CI carries neither assertion
+          # messages nor the test process's stdout — those live only in the
+          # .xcresult bundle. Print them, or every CI failure is a guess.
+          XCR=$(ls -dt build/DerivedData/Logs/Test/*.xcresult 2>/dev/null | head -1 || true)
+          [ -n "$XCR" ] || { echo "no .xcresult bundle found"; exit 0; }
+          xcrun xcresulttool get test-results summary --path "$XCR" \
+            > build/test-summary.json || exit 0
+          python3 - <<'PY' || true
+          import json
+          summary = json.load(open("build/test-summary.json"))
+          print(f"result: {summary.get('result')} - "
+                f"{summary.get('passedTests')} passed, "
+                f"{summary.get('failedTests')} failed, "
+                f"{summary.get('skippedTests')} skipped")
+          for failure in summary.get("testFailures", []):
+              print(f"FAILED {failure.get('targetName')}.{failure.get('testName')}")
+              print(f"  {failure.get('failureText')}")
+          PY
+
       - name: Upload test log
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: unit-tests-log
-          path: build/unit-tests.log
+          path: |
+            build/unit-tests.log
+            build/test-summary.json
+            build/DerivedData/Logs/Test/*.xcresult
           if-no-files-found: ignore
 
       - name: Build Release
