@@ -33,17 +33,19 @@ git tag vX.Y.Z && git push origin vX.Y.Z    # 预演通过后再正式发布
 （会提示输入该文件的密码）：
 
 ```bash
-openssl pkcs12 -in "/path/to/cert.p12" -nokeys 2>/dev/null | openssl x509 -noout -subject
+/usr/bin/openssl pkcs12 -in "/path/to/cert.p12" -nokeys | /usr/bin/openssl x509 -noout -subject
 # 要看到 CN=Developer ID Application: …；若是 CN=Apple Distribution: … 就用错了
 ```
 
-证书只在钥匙串里、没有 `.p12` 文件时：「钥匙串访问」→ 我的证书 →
-`Developer ID Application: …` → 导出为 `.p12`（设一个导出密码），或者：
+路径要写全（`/usr/bin/openssl`）：Homebrew 的 OpenSSL 默认不带 RC2 旧算法，读不了
+钥匙串导出的 `.p12`，只会报 `Could not find or decode certificate from <stdin>`
+（非要用它得加 `-legacy`）。也不要用 `2>/dev/null` 吞掉报错——密码不对时 `pkcs12`
+会在 stderr 提示 `Mac verify error: invalid password?`。
 
-```bash
-security export -k ~/Library/Keychains/login.keychain-db -t identities -f pkcs12 \
-  -P "导出密码" -o ~/Desktop/DeveloperID.p12    # 会要求解锁钥匙串
-```
+证书只在钥匙串里、没有 `.p12` 文件时：「钥匙串访问」→ 我的证书 →
+选中 `Developer ID Application: …` 这**一张** → 导出为 `.p12`（设一个导出密码）。
+不要对整个登录钥匙串用 `security export -t identities`：那会把其中的**全部**私钥
+（连 App Store 证书的也算上）打进同一个文件。
 
 **2. 公证密钥**——App Store Connect → 用户和访问 → Integrations（集成）→
 App Store Connect API → Team Keys → 生成密钥（权限至少 Developer）。
