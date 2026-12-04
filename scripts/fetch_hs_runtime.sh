@@ -34,11 +34,15 @@ HS_VERSION="1.1.1"
 HS_SHA256="11bb1c90faf5427f37c7bd4fe7eab9774ae43e1d5cb020c5b3088dac32849efa"
 HS_URL="https://github.com/Hammerspoon/hammerspoon/releases/download/${HS_VERSION}/Hammerspoon-${HS_VERSION}.zip"
 
-# Official Spoons library (bundled whole; enabled per-spoon via Settings).
-# sha256 = TOFU pin of the master tarball at vendoring time; refresh when
-# deliberately upgrading the Spoons set.
-SPOONS_SHA256="37bb226a2c3e688f6edf67c8bd7965fd22f2d8f9e025dbd0ee402ca4973ba49c"
-SPOONS_URL="https://github.com/Hammerspoon/Spoons/archive/refs/heads/master.tar.gz"
+# Official Spoons library (bundled whole; enabled per-spoon via Settings),
+# pinned to an exact upstream commit so every fresh checkout gets the same
+# set. A branch archive is a moving target: its sha256 starts failing the
+# moment upstream merges anything (and only machines with a stale download
+# cache would still build). sha256 = that commit's tarball; refresh both
+# together when deliberately upgrading the Spoons set.
+SPOONS_REF="5c20bcecc380acff5f0f5df7a718c5679aaaf62a"
+SPOONS_SHA256="3838e9a1c01e72605871b97f3b8da372d96631abd4da42d24b4665c16813289e"
+SPOONS_URL="https://github.com/Hammerspoon/Spoons/archive/${SPOONS_REF}.tar.gz"
 
 # Third-party libraries upstream links into the app binary (Podfile.lock
 # versions), needed by the hs.* dylibs listed above. sha256 = release
@@ -128,9 +132,9 @@ fi
 grep -q '#import "DDLog.h"' "$HTTP_LOGGING" || { echo "HTTPLogging.h patch failed" >&2; exit 1; }
 
 # --- official Spoons library ---
-SPOONS_TARBALL="$CACHE/Spoons-master.tar.gz"
+SPOONS_TARBALL="$CACHE/Spoons-${SPOONS_REF}.tar.gz"
 if [ -f "$SPOONS_TARBALL" ] && echo "$SPOONS_SHA256  $SPOONS_TARBALL" | shasum -a 256 -c - >/dev/null 2>&1; then
-  echo "cached: Spoons master (sha256 ok)"
+  echo "cached: Spoons ${SPOONS_REF:0:7} (sha256 ok)"
 else
   echo "downloading Spoons library"
   curl -fL --retry 3 -o "$SPOONS_TARBALL" "$SPOONS_URL"
