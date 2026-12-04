@@ -142,7 +142,10 @@ jobs:
       - name: Checksum
         run: |
           DMG=$(ls dist/MeiMacPlus-*.dmg | head -1)
-          shasum -a 256 "$DMG" > "$DMG.sha256"
+          # Record the bare file name: with the CI-only dist/ prefix,
+          # `shasum -a 256 -c <file>.sha256` cannot find the DMG the user
+          # downloaded next to it.
+          (cd dist && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
           cat "$DMG.sha256"
 
       - name: Upload DMG artifact
@@ -173,9 +176,17 @@ jobs:
             echo "- ⌘Q 防误退需授予辅助功能权限（首次启动有引导）"
             echo "- 合盖不息屏首次开启需一次管理员密码（安装特权助手）"
             echo
-            echo "校验：\`\`\`"
+            echo "## 校验"
+            echo
+            echo "\`$(basename "$DMG").sha256\`："
+            echo
+            echo '```'
             cat "$DMG.sha256"
-            echo "\`\`\`"
+            echo '```'
+            echo
+            echo '```sh'
+            echo "shasum -a 256 -c $(basename "$DMG").sha256"
+            echo '```'
           } > "$NOTE"
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" \
