@@ -5,9 +5,11 @@
 # method/constant descriptions, parameter descriptions) plus every bundled
 # Spoon's docs.json, using the Google translate gtx endpoint (no key).
 # Results are cached in build/translate-cache.json (resumable) and written
-# to build/hs-vendor/help_zh.json, consumed by the help window and the
-# Spoons detail views. One-time generation; the output is committed, so CI
-# never translates anything.
+# to scripts/help_zh.json — COMMITTED, next to this script: build/ is not
+# tracked, so an output file there never reaches CI. The build phase
+# (assemble_help_data.py) reads scripts/help_zh.json directly, for the help
+# window and the Spoons detail views. One-time generation; CI never
+# translates anything.
 #
 # Usage: python3 scripts/translate_help.py [--rebuild-cache]
 
@@ -22,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "build" / "hs-vendor"
 CACHE = ROOT / "build" / "translate-cache.json"
+OUTPUT = ROOT / "scripts" / "help_zh.json"
 
 CATS = ("Function", "Method", "Constructor", "Constant",
         "Command", "Field", "Variable", "Deprecated")
@@ -123,10 +126,10 @@ def main():
         list(pool.map(work, todo))
 
     CACHE.write_text(json.dumps(cache, ensure_ascii=False))
-    (VENDOR / "help_zh.json").write_text(
+    OUTPUT.write_text(
         json.dumps(cache, ensure_ascii=False, sort_keys=True))
     covered = sum(1 for k in strings if k in cache)
-    print(f"done: {covered}/{len(strings)} translated -> help_zh.json", flush=True)
+    print(f"done: {covered}/{len(strings)} translated -> {OUTPUT.relative_to(ROOT)}", flush=True)
 
 
 if __name__ == "__main__":

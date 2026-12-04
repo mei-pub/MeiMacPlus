@@ -18,10 +18,16 @@ resources = Path(sys.argv[2])
 CATS = ("Function", "Method", "Constructor", "Constant",
         "Command", "Field", "Variable", "Deprecated")
 
-zh = {}
-zh_path = vendor / "help_zh.json"
-if zh_path.exists():
-    zh = json.loads(zh_path.read_text())
+# The Chinese translations live NEXT TO THIS SCRIPT and are committed. They
+# used to sit in build/hs-vendor/, which is not tracked: local builds had
+# them and CI builds (a fresh checkout) silently shipped an empty map — the
+# release DMG would show the help window without a word of Chinese.
+# Missing file = failed build, never an empty map.
+zh_path = Path(__file__).resolve().parent / "help_zh.json"
+if not zh_path.exists():
+    sys.exit(f"{zh_path} is missing — the help window would ship without "
+             "Chinese docs. Regenerate: python3 scripts/translate_help.py")
+zh = json.loads(zh_path.read_text())
 
 
 def emit(path: Path, assignments: dict[str, str]):

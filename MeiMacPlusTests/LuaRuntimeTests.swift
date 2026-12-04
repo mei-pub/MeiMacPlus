@@ -353,4 +353,32 @@ final class ScriptHelpAssetsTests: XCTestCase {
         XCTAssertNotNil(bundle.url(forResource: "docs", withExtension: "json"),
                         "docs.json missing — API reference would be empty")
     }
+
+    /// The Chinese side of the docs comes from scripts/help_zh.json, which
+    /// the build phase bakes into the data files. It is easy to lose: built
+    /// from a fresh checkout, the first release after adding it would have
+    /// shipped the help window without a word of Chinese. Gate on a real
+    /// payload, in both files that carry it.
+    func testHelpDataCarriesTheChineseTranslations() throws {
+        let resources = Bundle.main.resourceURL ?? URL(fileURLWithPath: "/missing")
+        for js in ["ScriptHelp.data.js", "ScriptSpoons.data.js"] {
+            let text = try String(contentsOf: resources.appendingPathComponent(js), encoding: .utf8)
+            let zh = try helpData(from: text, name: "__DOCS_ZH__")
+            XCTAssertGreaterThanOrEqual(zh.count, 5000, "\(js) lost its Chinese translations")
+            XCTAssertFalse(zh["mod|hs.hotkey"]?.isEmpty ?? true, "\(js): module docs untranslated")
+            XCTAssertFalse(zh["spoon|ClipShow"]?.isEmpty ?? true, "\(js): Spoon docs untranslated")
+        }
+    }
+
+    /// One `window.<name>=<json>;` assignment out of a data file.
+    private func helpData(from text: String, name: String) throws -> [String: String] {
+        let prefix = "window.\(name)="
+        guard let line = text.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else {
+            XCTFail("no \(prefix) assignment in the help data")
+            return [:]
+        }
+        let assignment = line.dropFirst(prefix.count)
+        return try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(assignment.dropLast().utf8)) as? [String: String])
+    }
 }

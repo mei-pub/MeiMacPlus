@@ -98,20 +98,29 @@ xcrun notarytool history --keychain-profile notary-meimacplus
 脚本功能内嵌 Hammerspoon 官方运行时，来源与流程：
 
 - `scripts/fetch_hs_runtime.sh`：下载 **pin 版本**（1.1.1）的官方 release zip，
-  **sha256 校验**，抽取 `LuaSkin.framework`、86 个 `hs/*.dylib`（排除
-  socket/websocket/httpserver/midi/serial 六个依赖未内嵌库的模块）、
-  `extensions/`、`setup.lua` 到 `build/hs-vendor/`，并把 `HSuicore.h/.m`
-  源码写入 `MeiMacPlus/Source/Scripting/Vendor/`（随 git 提交）。
-- Xcode 的 "Vendor HS Runtime" Run Script phase 把产物拷进 app bundle 并
-  逐个 ad-hoc 重签（启用 `alwaysOutOfDate`，因为输入不在 Xcode 依赖图内）。
+  **sha256 校验**，抽取 `LuaSkin.framework`、全部 92 个 `hs/*.dylib`（不裁剪）、
+  `extensions/`、`setup.lua`、`docs.json`、`HSChooserWindow.nib` 等到
+  `build/hs-vendor/`；同时按上游 Podfile.lock 的版本拉取网络/硬件模块所依赖的
+  第三方库源码（CocoaAsyncSocket、SocketRocket、CocoaHTTPServer fork、
+  CocoaLumberjack、MIKMIDI、ORSSerialPort、ASCIImage）与官方 Spoon 库（89 个，
+  TOFU pin），并把 `HSuicore.h/.m` 源码写入 `MeiMacPlus/Source/Scripting/Vendor/`
+  （随 git 提交）。
+- Xcode 的 "Vendor HS Runtime" Run Script phase 把产物拷进 app bundle，用
+  `xcrun clang -dynamiclib` 把第三方库源码 + HSuicore + MJ stubs 编成
+  `MeiHSRuntime.dylib`（hs.* dylib 绑定的宿主符号由它导出），生成脚本帮助数据
+  （`assemble_help_data.py`），并对 vendored 产物逐个 ad-hoc 重签（启用
+  `alwaysOutOfDate`，因为输入不在 Xcode 依赖图内；最终签名由其后的 codesign 步骤完成）。
 - 主 target 以 `OTHER_LDFLAGS = -framework LuaSkin` 链接；加载 vendored
   dylib 需要 `MeiMacPlus.entitlements` 里的
   `com.apple.security.cs.disable-library-validation`。
 - **重签必须带 `--entitlements`**（build_dev.sh / sign_and_notarize.sh /
   CI 均已配置）：丢失 entitlements 会同时破坏 TCC 身份稳定性与 dylib 加载。
-- **升级流程**：改 `HS_VERSION`/`HS_SHA256` → 删 `build/hs-vendor` → 重跑
-  脚本 → 全量测试（`testAllVendoredModulesLoad` 是宿主符号/裁剪清单的
-  回归门）。详见 [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)。
+- **升级流程**：改 `HS_VERSION`/`HS_SHA256`（上游 Podfile.lock 变了还要改第三方库
+  pin）→ 删 `build/hs-vendor` → 重跑脚本 → 全量测试（`testAllVendoredModulesLoad` 是
+  宿主符号与模块完整性的回归门）。docs 或 Spoon 集合有变时重跑
+  `scripts/translate_help.py` 刷新 `scripts/help_zh.json`（翻译结果随仓库提交，
+  CI 不做翻译；缺失时构建直接失败），并按新 init.lua 核对 `scripts/spoon_usage_zh.json`。
+  详见 [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)。
 
 ## 关键命令速查
 
