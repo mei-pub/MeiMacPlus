@@ -4,10 +4,7 @@ import WebKit
 /// Bilingual scripting help (getting started, module overview, searchable API
 /// reference) rendered from the bundled HTML + the vendored docs.json —
 /// strictly matching the embedded runtime version.
-final class ScriptHelpWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
-    private var escapeToken: WindowEscapeCloser.Token?
-
-
+final class ScriptHelpWindowController: NSWindowController, WKNavigationDelegate {
     init() {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1150, height: 800),
@@ -32,9 +29,8 @@ final class ScriptHelpWindowController: NSWindowController, NSWindowDelegate, WK
         }
 
         super.init(window: window)
-        window.delegate = self
         webView.navigationDelegate = self
-        escapeToken = WindowEscapeCloser.attach(to: window)
+        WindowEscapeCloser.attach(to: window)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -42,10 +38,6 @@ final class ScriptHelpWindowController: NSWindowController, NSWindowDelegate, WK
     func present() {
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        escapeToken?.invalidate()
     }
 
     /// Module/Spoon links point at hammerspoon.org — hand them to the
