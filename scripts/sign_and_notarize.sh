@@ -29,12 +29,14 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   -configuration Release -derivedDataPath "$DERIVED" build \
   >/dev/null
 
-echo "==> codesign"
+echo "==> codesign (inside-out; the same script CI uses)"
 # --entitlements preserves the TCC identity across re-signs and keeps the
 # vendored hs.* dylibs loadable under library validation (see build_dev.sh).
-codesign --force --deep --options runtime --timestamp \
-  --entitlements "$ROOT/MeiMacPlus/MeiMacPlus.entitlements" \
-  --sign "$SIGN_IDENTITY" "$APP"
+# scripts/codesign_app.sh signs every Mach-O file explicitly and fails if
+# any is left ad-hoc — `--deep` misses the privileged helper under
+# Contents/Library/LaunchDaemons/.
+"$ROOT/scripts/codesign_app.sh" "$APP" "$SIGN_IDENTITY" \
+  "$ROOT/MeiMacPlus/MeiMacPlus.entitlements"
 
 echo "==> verify"
 codesign --verify --strict --verbose=2 "$APP"
@@ -46,6 +48,8 @@ xcrun notarytool submit "$ROOT/MeiMacPlus-for-notary.zip" \
   --keychain-profile "$NOTARY_PROFILE" --wait
 xcrun stapler staple "$APP"
 rm -f "$ROOT/build/MeiMacPlus-for-notary.zip"
+# Gatekeeper's own verdict — must be "accepted source=Notarized Developer ID".
+spctl -a -t exec -vv "$APP"
 
 echo "==> build DMG"
 "$ROOT/scripts/make_dmg.sh" "$APP"
@@ -57,4 +61,4 @@ xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
 xcrun stapler staple "$DMG"
 
 echo "==> done: $DMG"
-spctl -a -t open --context context:primary-signature -v "$DMG" || true
+spctl -a -t open --context context:primary-signature -vv "$DMG"

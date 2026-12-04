@@ -1,20 +1,22 @@
 name: release
 
 # Tag-driven release packaging:
-#   git tag v1.1.0 && git push origin v1.1.0
+#   git tag v1.5.2 && git push origin v1.5.2
 # → runs tests, builds the Release app + styled DMG, attaches both to a
-#   GitHub Release. Manual dispatch (Actions tab) builds and uploads the DMG
-#   as a workflow artifact without cutting a release.
+#   GitHub Release. Manual dispatch (Actions tab / `gh workflow run
+#   release.yml --ref main`) does everything except creating the release —
+#   use it as a pre-flight before tagging.
 #
 # Signing: without secrets the app is ad-hoc signed (first launch needs
-# right-click → Open). Add the five secrets below to enable Developer ID
-# signing + notarization automatically:
+# right-click → Open). With the five secrets below — all five or none — the
+# app and the DMG get Developer ID signing + notarization + stapling:
 #   MACOS_CERTIFICATE       base64-encoded .p12 of "Developer ID Application"
+#                           (NOT "Apple Distribution" / Mac App Store)
 #   MACOS_CERTIFICATE_PWD   that .p12's password
 #   APPLE_NOTARY_KEY        App Store Connect API key (.p8), base64
 #   APPLE_NOTARY_KEY_ID     its Key ID
 #   APPLE_NOTARY_ISSUER_ID  its Issuer ID
-# (How to produce the base64: base64 -i cert.p12 | pbcopy)
+# Step by step: docs/DISTRIBUTION.md → "CI 自动发布".
 
 on:
   push:
@@ -47,12 +49,29 @@ jobs:
         id: secrets
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
-          if [ -n "$MACOS_CERTIFICATE" ]; then
+          # All five or none. A half-configured repo must fail here, naming
+          # what is missing — not deep inside codesign, or worse, silently
+          # shipping an ad-hoc build as if it were signed.
+          names=(MACOS_CERTIFICATE MACOS_CERTIFICATE_PWD APPLE_NOTARY_KEY \
+            APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID)
+          missing=()
+          for name in "${names[@]}"; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -eq 0 ]; then
             echo "has=true" >> "$GITHUB_OUTPUT"
-          else
+            echo "Signing secrets found — Developer ID signing + notarization."
+          elif [ ${#missing[@]} -eq ${#names[@]} ]; then
             echo "has=false" >> "$GITHUB_OUTPUT"
             echo "No signing secrets found — building ad-hoc signed."
+          else
+            echo "::error::Signing is half-configured — missing repo secrets: ${missing[*]}. Set all five (docs/DISTRIBUTION.md → CI 自动发布) or none."
+            exit 1
           fi
 
       - name: Import signing certificate
@@ -64,12 +83,24 @@ jobs:
           CERT=$(mktemp /tmp/certificate.XXXXXX.p12)
           printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$CERT"
           security create-keychain -p build build.keychain-db
+          # A fresh keychain locks itself after a few idle minutes, and the
+          # unit tests + Release build run between import and signing.
+          security set-keychain-settings -lut 21600 build.keychain-db
+          security unlock-keychain -p build build.keychain-db
           security import "$CERT" -k build.keychain-db \
             -P "$MACOS_CERTIFICATE_PWD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -k build build.keychain-db
           security list-keychains -d user -s build.keychain-db \
             $(security list-keychains -d user | grep -v build.keychain-db | tr -d '"')
+          rm -f "$CERT"
           security find-identity -v -p codesigning
+          # Only a "Developer ID Application" certificate can sign a DMG for
+          # notarization; an "Apple Distribution" (Mac App Store) .p12 would
+          # otherwise fail later with a blank identity.
+          security find-identity -v -p codesigning | grep -q "Developer ID Application" || {
+            echo "::error::The MACOS_CERTIFICATE .p12 holds no 'Developer ID Application' identity. Export the Developer ID Application certificate (docs/DISTRIBUTION.md → CI 自动发布)."
+            exit 1
+          }
 
       - name: Unit tests
         run: |
@@ -132,15 +163,13 @@ jobs:
         if: steps.secrets.outputs.has == 'true'
         run: |
           APP=build/DerivedData/Build/Products/Release/MeiMacPlus.app
+          security unlock-keychain -p build build.keychain-db
           IDENTITY=$(security find-identity -v -p codesigning \
             | awk -F'"' '/Developer ID Application/ {print $2; exit}')
-          echo "Signing with: $IDENTITY"
-          # --entitlements keeps the TCC identity stable and the vendored
-          # hs.* dylibs loadable under library validation.
-          codesign --force --deep --options runtime --timestamp \
-            --entitlements MeiMacPlus/MeiMacPlus.entitlements \
-            --sign "$IDENTITY" "$APP"
-          codesign --verify --strict "$APP"
+          [ -n "$IDENTITY" ] || { echo "::error::no Developer ID Application identity in the keychain"; exit 1; }
+          # Inside-out signing, shared with scripts/sign_and_notarize.sh;
+          # scripts/codesign_app.sh says why --deep is not used.
+          scripts/codesign_app.sh "$APP" "$IDENTITY"
 
       - name: Notarize & staple
         if: steps.secrets.outputs.has == 'true'
@@ -149,6 +178,7 @@ jobs:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
+          set -o pipefail   # notarytool's status must survive `| tee`
           APP=build/DerivedData/Build/Products/Release/MeiMacPlus.app
           mkdir -p ~/.appstoreconnect/private_keys
           printf '%s' "$APPLE_NOTARY_KEY" | base64 --decode \
@@ -156,13 +186,46 @@ jobs:
           xcrun notarytool store-credentials notary-ci \
             --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID"
           ditto -c -k --keepParent "$APP" build/for-notary.zip
-          xcrun notarytool submit build/for-notary.zip --keychain-profile notary-ci --wait
+          status=0
+          xcrun notarytool submit build/for-notary.zip --keychain-profile notary-ci --wait \
+            | tee build/notary-app.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            # Why Apple refused: the per-issue JSON log behind the submission id.
+            ID=$(awk '/^ *id:/ {print $2; exit}' build/notary-app.log)
+            [ -n "$ID" ] && xcrun notarytool log "$ID" --keychain-profile notary-ci || true
+            exit 1
+          fi
           xcrun stapler staple "$APP"
+          # Gatekeeper's own verdict on what we are about to ship.
+          spctl -a -t exec -vv "$APP"
 
       - name: Build DMG
         run: |
           scripts/make_dmg.sh build/DerivedData/Build/Products/Release/MeiMacPlus.app
           ls -la dist/
+
+      - name: Sign & notarize DMG
+        if: steps.secrets.outputs.has == 'true'
+        run: |
+          set -o pipefail   # notarytool's status must survive `| tee`
+          # The app inside is already stapled; the container gets the same
+          # treatment so Gatekeeper clears the downloaded image itself.
+          security unlock-keychain -p build build.keychain-db
+          IDENTITY=$(security find-identity -v -p codesigning \
+            | awk -F'"' '/Developer ID Application/ {print $2; exit}')
+          [ -n "$IDENTITY" ] || { echo "::error::no Developer ID Application identity in the keychain"; exit 1; }
+          DMG=$(ls dist/MeiMacPlus-*.dmg | head -1)
+          codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+          status=0
+          xcrun notarytool submit "$DMG" --keychain-profile notary-ci --wait \
+            | tee build/notary-dmg.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            ID=$(awk '/^ *id:/ {print $2; exit}' build/notary-dmg.log)
+            [ -n "$ID" ] && xcrun notarytool log "$ID" --keychain-profile notary-ci || true
+            exit 1
+          fi
+          xcrun stapler staple "$DMG"
+          spctl -a -t open --context context:primary-signature -vv "$DMG"
 
       - name: Checksum
         run: |
