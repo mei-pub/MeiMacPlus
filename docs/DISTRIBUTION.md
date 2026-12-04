@@ -103,7 +103,7 @@ xcrun notarytool history --keychain-profile notary-meimacplus
   `build/hs-vendor/`；同时按上游 Podfile.lock 的版本拉取网络/硬件模块所依赖的
   第三方库源码（CocoaAsyncSocket、SocketRocket、CocoaHTTPServer fork、
   CocoaLumberjack、MIKMIDI、ORSSerialPort、ASCIImage）与官方 Spoon 库（89 个，
-  TOFU pin），并把 `HSuicore.h/.m` 源码写入 `MeiMacPlus/Source/Scripting/Vendor/`
+  下载地址固定到上游 commit——分支压缩包会漂移），并把 `HSuicore.h/.m` 源码写入 `MeiMacPlus/Source/Scripting/Vendor/`
   （随 git 提交）。
 - Xcode 的 "Vendor HS Runtime" Run Script phase 把产物拷进 app bundle，用
   `xcrun clang -dynamiclib` 把第三方库源码 + HSuicore + MJ stubs 编成
