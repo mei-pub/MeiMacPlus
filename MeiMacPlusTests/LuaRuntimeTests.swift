@@ -118,40 +118,86 @@ final class LuaRuntimeTests: XCTestCase {
         XCTAssertEqual(LuaRuntime.shared.run("return probe"), "second")
     }
 
-    /// Hotkey-capable spoons must activate via their OFFICIAL bindHotkeys
-    /// mapping (user report: "-- spoon ClipShow has no toggle/show/run").
+    /// Spoons must work the way AppDelegate.loadEnabledSpoons wires them —
+    /// on any machine: no accessibility grant, an empty clipboard (the CI
+    /// runner's), other processes holding the usual shortcuts (user report:
+    /// "-- spoon ClipShow has no toggle/show/run").
+    ///
+    /// Registration is Carbon's RegisterEventHotKey; when it fails (-9878,
+    /// the combo is taken) hs.hotkey only logs an error. So the assertions
+    /// read hs.hotkey.getHotkeys(), not the return values.
     func testSpoonTriggerBinding() throws {
-        // hs.loadSpoon -> hs.spoons -> hs.hotkey -> hs.keycodes reads the
-        // keyboard layout at load, which the keyboard-layout permission
-        // gates ("Device Control & Data Access"). The CI runner cannot be
-        // granted it — the same closure testAllVendoredModulesLoad skips —
-        // so there this can only skip. It runs for real under
-        // scripts/test_dev.sh (stable, granted identity).
-        try XCTSkipUnless(
-            CmdQInterceptor.isProcessTrusted(),
-            "hs.hotkey needs the keyboard-layout grant the CI runner cannot give")
         try start()
-        // Caffeine exposes :bindHotkeys({toggle=…}) and :toggle().
-        let r1 = LuaRuntime.shared.run(
-            "local ok, sp = pcall(hs.loadSpoon, 'Caffeine'); " +
-            "if not ok or not sp then return 'LOADFAIL' end " +
-            "local okb, err = pcall(sp.bindHotkeys, sp, { toggle = { {'cmd','alt'}, 'c' } }); " +
-            "return okb and 'BOUND' or tostring(err)")
-        XCTAssertEqual(r1, "BOUND", "Caffeine bindHotkeys failed: \(r1 ?? "nil") logs: \(logs.suffix(6))")
-        // ClipShow has :toggleShow (covered by the loader's activate chain),
-        // and depends on the ModalMgr spoon global (user report: nil index
-        // at fillModalKeys). Preload it the way the loader does.
-        let r2 = LuaRuntime.shared.run(
-            "if not spoon.ModalMgr then " +
-            "spoon.ModalMgr = hs.loadSpoon('ModalMgr') " +
-            "if spoon.ModalMgr.start then spoon.ModalMgr:start() end " +
-            "end " +
-            "local ok, sp = pcall(hs.loadSpoon, 'ClipShow'); " +
-            "if not ok or not sp then return 'LOADFAIL' end " +
-            "local okt, err = pcall(sp.toggleShow, sp) " +
-            "if not okt then return 'TOGGLEERR:' .. tostring(err) end " +
-            "return 'SHOWING=' .. tostring(sp.canvas:isShowing())")
-        XCTAssertEqual(r2, "SHOWING=true", "ClipShow toggleShow state: \(r2 ?? "nil") logs: \(logs.suffix(6))")
+
+        // Caffeine: the OFFICIAL bindHotkeys (creates the hotkey, disabled)
+        // then start(), which enables it. ⌃⌥⌘⇧F18 is held by nothing else.
+        let r1 = LuaRuntime.shared.run("""
+            local ok, sp = pcall(hs.loadSpoon, 'Caffeine')
+            if not ok or not sp then return 'LOADFAIL:' .. tostring(sp) end
+            local mods, key = {'ctrl', 'alt', 'cmd', 'shift'}, 'f18'
+            local okb, errb = pcall(sp.bindHotkeys, sp, { toggle = { mods, key } })
+            if not okb then return 'BINDERR:' .. tostring(errb) end
+            local idx = sp.hotkeyToggle.idx
+            local function listed()
+              for _, hk in ipairs(hs.hotkey.getHotkeys()) do
+                if hk.idx == idx then return true end
+              end
+              return false
+            end
+            local before = listed()
+            local oks, errs = pcall(sp.start, sp)
+            local during = listed()
+            pcall(sp.stop, sp)
+            if not oks then return 'STARTERR:' .. tostring(errs) end
+            if before then return 'LISTED-BEFORE-START:' .. idx end
+            if not during then return 'NOT-REGISTERED:' .. idx end
+            if listed() then return 'STILL-REGISTERED-AFTER-STOP:' .. idx end
+            return 'REGISTERED'
+            """)
+        XCTAssertEqual(r1, "REGISTERED", "Caffeine bindHotkeys + start: \(r1 ?? "nil") logs: \(logs.suffix(6))")
+
+        // ClipShow has no bindHotkeys; the loader binds hs.hotkey.bind(mods,
+        // key, activate) with activate → toggleShow(), which draws nothing
+        // for an empty clipboard (the CI runner's). ClipShow reads the SYSTEM
+        // pasteboard, hard-coded: point its reads at a pasteboard of this
+        // test's own rather than overwrite the user's. The data still goes
+        // through the real hs.pasteboard.
+        let r2 = LuaRuntime.shared.run("""
+            local pb, own = hs.pasteboard, 'meimacplus-test'
+            pb.clearContents(own)
+            pb.writeObjects('meimacplus clipshow test', own)
+            local typesAvailable, readString = pb.typesAvailable, pb.readString
+            pb.typesAvailable = function() return typesAvailable(own) end
+            pb.readString = function(_, all) return readString(own, all) end
+            if not spoon.ModalMgr then spoon.ModalMgr = hs.loadSpoon('ModalMgr') end
+            local ok, sp = pcall(hs.loadSpoon, 'ClipShow')
+            local failure, shown, text, hidden = nil, false, 'unset', false
+            if ok and sp then
+              local activate = function() sp:toggleShow() end
+              local hk = hs.hotkey.bind({'ctrl', 'alt', 'cmd', 'shift'}, 'f19', activate)
+              if not hk then
+                failure = 'UNREGISTERED'
+              else
+                local okt, errt = pcall(activate)
+                if not okt then failure = 'TOGGLEERR:' .. tostring(errt) end
+                shown = sp.canvas:isShowing()
+                if shown then
+                  text = sp.canvas[4].text
+                  pcall(activate)  -- toggles back: hides, without reading
+                  hidden = not sp.canvas:isShowing()
+                end
+                hk:delete()
+              end
+            end
+            pb.typesAvailable, pb.readString = typesAvailable, readString
+            pb.deletePasteboard(own)
+            if not ok or not sp then return 'LOADFAIL:' .. tostring(sp) end
+            if failure then return failure end
+            return 'SHOWN=' .. tostring(shown) .. ' TEXT=' .. tostring(text)
+              .. ' HIDDEN=' .. tostring(hidden)
+            """)
+        XCTAssertEqual(r2, "SHOWN=true TEXT=meimacplus clipshow test HIDDEN=true",
+                       "ClipShow toggleShow: \(r2 ?? "nil") logs: \(logs.suffix(6))")
     }
 
     /// hs.chooser.new instantiates its window from the HSChooserWindow.nib
@@ -164,21 +210,14 @@ final class LuaRuntimeTests: XCTestCase {
         XCTAssertEqual(result, "OK", "hs.chooser.new returned nil — nib missing? logs: \(logs.suffix(5))")
     }
 
+    /// Every vendored module, with no exception list. An earlier version
+    /// skipped the keycodes/hotkey closure because loading hs.keycodes reads
+    /// the keyboard layout, which can raise a "Device Control & Data Access"
+    /// prompt on an ungranted process — but a prompt never fails a load, CI
+    /// has nobody to answer it, and testSpoonTriggerBinding loads that same
+    /// closure regardless. hs.location prompts when started, not when loaded.
     func testAllVendoredModulesLoad() throws {
         try start()
-
-        // Modules that would trigger TCC prompts or are known-excluded
-        // (their dylibs are not vendored; see fetch_hs_runtime.sh).
-        let skip: Set<String> = [
-            "location",       // starting the location manager prompts for permission
-            // Loading hs.keycodes (directly or via eventtap/hotkey/...) reads
-            // the hardware keyboard layout at module load, which prompts for
-            // "Device Control & Data Access" on an ungranted process — the
-            // ad-hoc test host would pop a system dialog on every run.
-            // Granted apps load these normally.
-            "keycodes", "eventtap", "hotkey", "expose", "grid", "hints",
-            "mouse", "spoons",
-        ]
 
         let listing = LuaRuntime.shared.run("""
             local names = {}
@@ -189,7 +228,7 @@ final class LuaRuntimeTests: XCTestCase {
         XCTAssertFalse(listing.isEmpty, "hs._extensions should list vendored modules")
 
         var failed: [String] = []
-        for name in listing.split(separator: ",") where !skip.contains(String(name)) {
+        for name in listing.split(separator: ",") {
             let result = LuaRuntime.shared.run(
                 "local ok, err = pcall(require, 'hs.\(name)'); " +
                 "if ok then return 'OK' else return tostring(err) end") ?? "?"

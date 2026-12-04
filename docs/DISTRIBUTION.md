@@ -3,35 +3,79 @@
 ## CI 自动发布（推荐路径）
 
 `.github/workflows/release.yml`：推送 `v*` 标签即自动 测试 → Release 构建 →
-DMG → 附到 GitHub Release；手动 dispatch 只构建并上传 artifact。
+签名与公证（配置了密钥时）→ DMG → 附到 GitHub Release。手动 dispatch 做的是
+除「创建 Release」以外的全部步骤——**打标签前先拿它预演一遍**：
 
 ```bash
-git tag v1.1.0 && git push origin v1.1.0
+gh workflow run release.yml --ref main      # 预演：完整跑一遍，不发版
+git tag vX.Y.Z && git push origin vX.Y.Z    # 预演通过后再正式发布
 ```
 
-**签名模式**：
-- 无密钥（默认）：ad-hoc 签名，用户首次打开需 右键 → 打开。
-- 配置以下 5 个 repo secrets 后自动升级为 Developer ID 签名 + 公证 + 装订：
+### 签名模式
+
+- **没配密钥**：ad-hoc 签名，用户首次打开需右键 → 打开。
+- **配齐下面 5 个 repo secrets**：Developer ID 签名 + 公证 + 装订（app 和 DMG 都做），
+  用户拿到即可直接打开。
+- **只配了一部分**：流水线在第一步就报错并列出缺哪几个——不会悄悄退回 ad-hoc。
 
 | Secret | 内容 |
 | --- | --- |
-| `MACOS_CERTIFICATE` | Developer ID Application `.p12` 的 base64（`base64 -i cert.p12 \| pbcopy`） |
-| `MACOS_CERTIFICATE_PWD` | 该 .p12 的密码 |
-| `APPLE_NOTARY_KEY` | App Store Connect API key `.p8` 的 base64 |
-| `APPLE_NOTARY_KEY_ID` | Key ID |
-| `APPLE_NOTARY_ISSUER_ID` | Issuer ID |
+| `MACOS_CERTIFICATE` | **Developer ID Application** 证书的 `.p12`，base64 编码 |
+| `MACOS_CERTIFICATE_PWD` | 该 `.p12` 的导出密码 |
+| `APPLE_NOTARY_KEY` | App Store Connect API 密钥（`.p8`）的 base64 |
+| `APPLE_NOTARY_KEY_ID` | 该密钥的 Key ID |
+| `APPLE_NOTARY_ISSUER_ID` | 该密钥的 Issuer ID |
 
-## 本地手动分发（备选）
+### 配置步骤（一次性）
 
-### 当前状态
+**1. 证书**——必须是 `Developer ID Application`。`Apple Distribution`（Mac App Store 分发）
+那一类证书不能给 DMG 签名，流水线导入后会直接报错。先确认手上的 `.p12` 是哪一种
+（会提示输入该文件的密码）：
 
-- DMG 内的 `MeiMacPlus.app` 为 **ad-hoc 签名**（Hardened Runtime 已开启）。
-  本机自用没问题；分发给其他用户时 Gatekeeper 会拦截，需要用户右键打开或在
-  系统设置中放行。
-- 本机钥匙串当前**没有 Developer ID 证书**。正式分发按下面步骤补齐即可，
-  应用代码无需任何改动。
+```bash
+openssl pkcs12 -in "/path/to/cert.p12" -nokeys 2>/dev/null | openssl x509 -noout -subject
+# 要看到 CN=Developer ID Application: …；若是 CN=Apple Distribution: … 就用错了
+```
 
-## 正式分发（Developer ID + 公证）
+证书只在钥匙串里、没有 `.p12` 文件时：「钥匙串访问」→ 我的证书 →
+`Developer ID Application: …` → 导出为 `.p12`（设一个导出密码），或者：
+
+```bash
+security export -k ~/Library/Keychains/login.keychain-db -t identities -f pkcs12 \
+  -P "导出密码" -o ~/Desktop/DeveloperID.p12    # 会要求解锁钥匙串
+```
+
+**2. 公证密钥**——App Store Connect → 用户和访问 → Integrations（集成）→
+App Store Connect API → Team Keys → 生成密钥（权限至少 Developer）。
+下载 `AuthKey_<KeyID>.p8`（**只能下载这一次**），并记下页面上的 Key ID 与 Issuer ID。
+
+**3. 写入 GitHub secrets**（密码一律交互输入，不进命令历史）：
+
+```bash
+R=mei-pub/MeiMacPlus
+base64 -i /path/to/DeveloperID.p12 | gh secret set MACOS_CERTIFICATE -R $R
+gh secret set MACOS_CERTIFICATE_PWD -R $R             # 输入 .p12 的密码
+base64 -i ~/Downloads/AuthKey_XXXXXX.p8 | gh secret set APPLE_NOTARY_KEY -R $R
+gh secret set APPLE_NOTARY_KEY_ID -R $R -b <KeyID>
+gh secret set APPLE_NOTARY_ISSUER_ID -R $R -b <IssuerID>
+gh secret list -R $R                                # 应列出这 5 个
+```
+
+**4. 预演一次**：`gh workflow run release.yml --ref main`，日志里应依次出现
+`Signing secrets found` → `signed: … Mach-O files, none ad-hoc` → `Accepted submission` →
+`accepted source=Notarized Developer ID`。此后打的每个标签都是正式签名的包。
+
+### 当前状态（2026-12-05）
+
+- GitHub **尚未**配置这 5 个 secrets，所以 v1.5.0 / v1.5.1 的 DMG 是 ad-hoc 签名；
+  配置后，从下一个标签起自动变为正式签名。
+- 本机钥匙串里有 `Developer ID Application: Income Mei (8KV7MAV54M)`（有效期至 2027-02-01）。
+- 本机原先的公证凭据 profile `notary-meimacplus` 已不在钥匙串里（`xcrun notarytool history`
+  报 `No Keychain password item found`）；走下面的本地流程前需重新 `store-credentials`。
+
+## 本地签名与公证（备选路径）
+
+日常发版走上面的 CI 即可；需要在本机产出正式签名的包时用这条路径。
 
 ### 1. 创建证书（一次性）
 
@@ -63,11 +107,13 @@ xcrun notarytool store-credentials "$NOTARY_PROFILE" \
 脚本做的事：Release 构建 → Developer ID 签名 → `notarytool submit` 公证 →
 `stapler` 装订 → 打 DMG → 签名 DMG。产物在 `dist/`。
 
-**特权助手（MeiMacPlusHelper）签名注意**：包内嵌
-`Contents/Library/LaunchDaemons/MeiMacPlusHelper`，公证要求所有嵌套代码同签。
-脚本用 `codesign --deep` 会一并处理（嵌套先签、外层后签）。若手工签名，务必
-先签 helper 再签 .app，顺序不能反。助手的 XPC 客户端校验基于"签名有效 +
-指定标识符"，Developer ID 与本机信任的自签名开发证书都能通过。
+**嵌套代码的签名**：包里有近百个 Mach-O 文件（92 个 vendored hs.* dylib、LuaSkin、
+MeiHSRuntime.dylib、hs 命令行工具、特权助手 `Contents/Library/LaunchDaemons/MeiMacPlusHelper`）。
+`scripts/codesign_app.sh`（CI 与本地共用）由内向外逐个显式签名，最后校验「无一 ad-hoc」。
+**不要用 `codesign --deep`**：实测它会签 dylib 和 framework，却漏掉 `LaunchDaemons/`
+下的特权助手（保持 ad-hoc，公证必被拒），还会把 Xcode 留在嵌套代码上的调试权限
+`get-task-allow` 原样保留。助手的 XPC 客户端校验基于"签名有效 + 指定标识符"，
+Developer ID 与本机信任的自签名开发证书都能通过。
 
 （方式 B：用 Apple ID 双因子公证：`xcrun notarytool store-credentials
 meimacplus --apple-id you@example.com --team-id TEAMID --password app-specific-password`）
@@ -75,8 +121,9 @@ meimacplus --apple-id you@example.com --team-id TEAMID --password app-specific-p
 ### 3. 分发校验
 
 ```bash
-spctl -a -t exec --verbose=4 dist/MeiMacPlus-1.0.0.dmg/MeiMacPlus.app  # 应显示 accepted
-xcrun notarytool history --keychain-profile notary-meimacplus
+spctl -a -t open --context context:primary-signature -vv dist/MeiMacPlus-x.y.z.dmg   # accepted source=Notarized Developer ID
+xcrun stapler validate dist/MeiMacPlus-x.y.z.dmg
+shasum -a 256 -c dist/MeiMacPlus-x.y.z.dmg.sha256
 ```
 
 ## 为什么没有 Mac App Store 版本（决策记录）

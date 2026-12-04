@@ -3,7 +3,7 @@
 [![Release](https://github.com/mei-pub/MeiMacPlus/actions/workflows/release.yml/badge.svg)](https://github.com/mei-pub/MeiMacPlus/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/mei-pub/MeiMacPlus)](https://github.com/mei-pub/MeiMacPlus/releases)
 
-**Mac 增强工具集：按住 ⌘Q 防误退 + 合盖不息屏 + 鼠标平滑滚动 + Lua 脚本扩展。** macOS 菜单栏常驻。
+**Mac 增强工具集：按住 ⌘Q 防误退 + 保持清醒 + 鼠标平滑滚动 + Lua 脚本扩展。** macOS 菜单栏常驻。
 
 ⌘Q 防误退的灵感来自开源项目 [SlowQuitApps](https://github.com/dteoh/SlowQuitApps)（GPL-2.0）的行为设计；
 鼠标平滑滚动的灵感来自 [Mos](https://github.com/Caldis/Mos)（CC BY-NC 4.0）的功能设计；
@@ -86,21 +86,30 @@ Lua 脚本能力内嵌了 [Hammerspoon](https://www.hammerspoon.org) 1.1.1 的�
 
 - macOS 13.0 (Ventura) 或更高
 - 辅助功能权限（系统设置 → 隐私与安全性 → 辅助功能）——退出保护需要
-- 管理员密码（仅首次开启"合盖不息屏"时需要一次）
+- 管理员密码（仅首次开启「保持清醒」时需要一次）
 
 ## 安装
 
-从 [Releases](https://github.com/mei-pub/MeiMacPlus/releases) 下载最新 DMG
-（CI 自动构建；未配置签名密钥时为 ad-hoc 签名，首次打开需右键 → 打开）：
+从 [Releases](https://github.com/mei-pub/MeiMacPlus/releases) 下载最新 DMG（CI 自动构建）：
 
 1. 挂载 DMG，将 MeiMacPlus 拖入 Applications 文件夹。
 2. 首次启动按引导授予辅助功能权限。
-3. （可选）在菜单栏勾选"开机自动启动"。
+3. （可选）在菜单栏勾选「开机自动启动」。
 
-发布流程：`git tag v1.1.0 && git push origin v1.1.0` → CI 自动测试、构建、
-打 DMG 并附到 GitHub Release。详见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
+**签名**：CI 配置了签名密钥后，DMG 为 Developer ID 签名 + 公证，可直接打开；
+尚未配置时为 ad-hoc 签名，首次打开需右键 → 打开（或在系统设置中放行）。
+每个 Release 页会标明当次属于哪种。配置方法见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
 
-## 合盖不息屏是如何工作的
+**校验下载**（把 DMG 和 `.sha256` 文件放在同一目录）：
+
+```bash
+shasum -a 256 -c MeiMacPlus-x.y.z.dmg.sha256
+```
+
+发布流程：`git tag vX.Y.Z && git push origin vX.Y.Z` → CI 自动测试、构建、打 DMG
+（配了签名密钥时还会签名并公证）并附到 GitHub Release。详见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
+
+## 保持清醒是如何工作的
 
 合盖休眠在 macOS 中属于 *demand sleep*，用户态电源断言（IOPMAssertion）无法阻止；
 唯一可靠的开关是系统电源管理设置 `pmset -a disablesleep 1`，而它需要 root 权限。
@@ -133,7 +142,7 @@ sudo launchctl bootout system/com.meimacplus.helper
 sudo rm /Library/LaunchDaemons/com.meimacplus.helper.plist /Library/PrivilegedHelperTools/com.meimacplus.helper
 ```
 
-若卸载时"合盖不息屏"仍处于开启状态，恢复系统默认：
+若卸载时「保持清醒」仍处于开启状态，恢复系统默认：
 
 ```bash
 sudo pmset -a disablesleep 0
@@ -166,7 +175,10 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 设置持久化在 `com.meimacplus.MeiMacPlus` 域，键名与 SlowQuitApps 习惯对齐：
 `enabled`、`delay`（毫秒）、`displayOverlay`、`whitelist`（Bundle ID 数组）、`invertList`、
-`keepAwakeOnLidClose`、`scriptEnabled`。
+`keepAwakeOnLidClose`；滚动：`scrollEnabled`、`scrollSmoothEnabled`、`scrollDurationMS`、
+`scrollGain`、`scrollReverseVertical`、`scrollReverseHorizontal`、`scrollBlacklist`；
+脚本：`scriptEnabled`、`scriptCustomPath`、`spoonsEnabled`、`spoonsTriggers`；
+行为：`dockIconVisible`、`menuBarIconVisible`、`consoleOnTop`。
 
 ```bash
 # 例：按住 2 秒才退出
@@ -183,13 +195,17 @@ defaults write com.meimacplus.MeiMacPlus delay -int 2000
 | `HoldEngine` | 纯逻辑按住状态机（可注入时钟，单元测试覆盖） |
 | `InterceptPolicy` | 白名单/反转模式决策（纯函数） |
 | `OverlayWindowController` | 非激活式倒计时浮层（SwiftUI + NSPanel） |
-| `KeepAwakeManager` | 合盖不息屏客户端（pmset 读取解析 + XPC 调用 + 助手安装） |
+| `KeepAwakeManager` | 保持清醒客户端（pmset 读取解析 + XPC 调用 + 助手安装） |
+| `VirtualDisplayManager` | 保持清醒用的虚拟显示器（合盖时会话迁到它上面，内部屏关闭不触发锁屏） |
 | `MeiMacPlusHelper` | 特权助手守护进程（root XPC 服务，pmset 写入 + 客户端签名校验） |
 | `MenuBarController` | 菜单栏图标与菜单 |
 | `LoginItemManager` | SMAppService 开机启动 |
+| `Scroll/` | 滚轮平滑：`ScrollEngine`（拦截、插值调度、合成发送）、`ScrollPolicy`（纯函数决策）、`ScrollSmoother`（插值）、`ScrollMonitorStore`（监视数据） |
 | `LuaRuntime` / `HSMJStubs` | 内嵌 Hammerspoon 运行时引导（移植自 MJLua.m）+ 宿主符号适配 |
+| `ScriptConfig` | 脚本目录解析与示例 init.lua 管理 |
 | `ScriptConsoleWindowController` | 脚本控制台（日志流 + REPL） |
-| `ScriptConfig` | 脚本目录与示例 init.lua 管理 |
+| `ScriptHelpWindowController` | 脚本帮助窗口（入门 / 模块 / API / Spoon，中英对照） |
+| `SpoonsManagerCard` | 设置里内置 Spoon 的开关与触发参数表格 |
 | `AppSettings` | UserDefaults 封装（ObservableObject） |
 
 ## 设计决策：为什么不发 Mac App Store
