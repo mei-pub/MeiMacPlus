@@ -73,10 +73,25 @@ jobs:
 
       - name: Unit tests
         run: |
-          set -o pipefail
+          # Keep the whole log: `tail -25` alone hides WHY a test failed
+          # (the assertion lines scroll away), and a CI round trip is slow.
+          status=0
           DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
             xcodebuild -project MeiMacPlus.xcodeproj -scheme MeiMacPlus \
-            -configuration Debug -derivedDataPath build/DerivedData test 2>&1 | tail -25
+            -configuration Debug -derivedDataPath build/DerivedData test \
+            > build/unit-tests.log 2>&1 || status=$?
+          grep -E "error: |Test case .* (failed|skipped)|Executed [0-9]+ tests" \
+            build/unit-tests.log | head -80 || true
+          tail -25 build/unit-tests.log
+          exit $status
+
+      - name: Upload test log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-tests-log
+          path: build/unit-tests.log
+          if-no-files-found: ignore
 
       - name: Build Release
         run: |

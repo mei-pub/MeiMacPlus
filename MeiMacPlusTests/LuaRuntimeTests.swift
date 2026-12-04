@@ -118,12 +118,18 @@ final class LuaRuntimeTests: XCTestCase {
         XCTAssertEqual(LuaRuntime.shared.run("return probe"), "second")
     }
 
-    /// Every vendored hs.* module must at least `require` cleanly — this is
-    /// the regression gate for host-symbol gaps (see HSMJStubs.m) and for
-    /// the excluded-networking list in scripts/fetch_hs_runtime.sh.
     /// Hotkey-capable spoons must activate via their OFFICIAL bindHotkeys
     /// mapping (user report: "-- spoon ClipShow has no toggle/show/run").
     func testSpoonTriggerBinding() throws {
+        // hs.loadSpoon -> hs.spoons -> hs.hotkey -> hs.keycodes reads the
+        // keyboard layout at load, which the keyboard-layout permission
+        // gates ("Device Control & Data Access"). The CI runner cannot be
+        // granted it — the same closure testAllVendoredModulesLoad skips —
+        // so there this can only skip. It runs for real under
+        // scripts/test_dev.sh (stable, granted identity).
+        try XCTSkipUnless(
+            CmdQInterceptor.isProcessTrusted(),
+            "hs.hotkey needs the keyboard-layout grant the CI runner cannot give")
         try start()
         // Caffeine exposes :bindHotkeys({toggle=…}) and :toggle().
         let r1 = LuaRuntime.shared.run(
