@@ -583,8 +583,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "table.insert(results, cfg.name .. '=FAIL:' .. tostring(sp)) end " +
             "end " +
             "meiSpoonLoadState = table.concat(results, ' | ')"
-        // TEMP DIAG: dump the exact chunk for offline parse-check.
-        try? chunk.write(to: URL(fileURLWithPath: "/tmp/spoon-chunk.lua"), atomically: true, encoding: .utf8)
         LuaRuntime.shared.run(chunk)
     }
 
@@ -602,15 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // migrates the session onto it, so the internal panel's
                 // power-off never becomes a sleep event -> no lock).
                 KeepAwakeManager.shared.setDisplaySleepAssertion(desired)
-                if desired {
-                    VirtualDisplayManager.shared.create()
-                } else {
-                    VirtualDisplayManager.shared.destroy()
-                }
-                // Creating/destroying the virtual display reconfigures
-                // screens, which can make AppKit drop our windows even with
-                // stable collection behavior. Bring them back deterministically.
-                await MainActor.run { restoreWindowsAfterScreenChange() }
+                setKeepAwakeDisplay(desired)
                 try await KeepAwakeManager.shared.applyScreenLockOverride(desired)
             } catch KeepAwakeManager.KeepAwakeError.cancelled {
                 sessionLog.notice("keep-awake change cancelled by user")
@@ -638,13 +628,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Re-foreground app windows after a screen reconfiguration (virtual
-    /// display create/destroy). orderFrontRegardless works even when the app
-    /// itself is not active.
-    private func restoreWindowsAfterScreenChange() {
-        settingsWindow?.window?.orderFrontRegardless()
-        scriptConsoleWindow?.window?.orderFrontRegardless()
-        scrollMonitorWindow?.window?.orderFrontRegardless()
+    /// The app's tool windows. Their controllers are cached, so a window
+    /// object exists (and outlives) every open/close of its view.
+    private var toolWindows: [NSWindow] {
+        [
+            settingsWindow?.window, scriptConsoleWindow?.window,
+            scriptHelpWindow?.window, scrollMonitorWindow?.window,
+        ].compactMap { $0 }
+    }
+
+    /// Create or destroy the keep-awake virtual display. That reconfigures
+    /// the screens, which can make AppKit order our windows out; the windows
+    /// that were on screen before are brought back, and only those — the
+    /// toggle is in the menu, and must never surface a window the user had
+    /// not opened (or had already closed).
+    private func setKeepAwakeDisplay(_ on: Bool) {
+        let onScreen = DroppedWindowRestore.onScreen(toolWindows)
+        if on {
+            VirtualDisplayManager.shared.create()
+        } else {
+            VirtualDisplayManager.shared.destroy()
+        }
+        DroppedWindowRestore.restore(onScreen)
     }
 
     /// The toggle's stored value must reflect what the system actually does:
@@ -670,11 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // re-created on every launch, whatever the stored value says.
             KeepAwakeManager.shared.setDisplaySleepAssertion(actual)
             // The virtual display is likewise process-scoped.
-            if actual {
-                VirtualDisplayManager.shared.create()
-            } else {
-                VirtualDisplayManager.shared.destroy()
-            }
+            setKeepAwakeDisplay(actual)
             // Lock-screen override follows; also recovers a saved pre-override
             // value if the app died while it was active.
             Task {
@@ -691,11 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyingKeepAwake = false
         let actual = settings.keepAwakeOnLidClose
         KeepAwakeManager.shared.setDisplaySleepAssertion(actual)
-        if actual {
-            VirtualDisplayManager.shared.create()
-        } else {
-            VirtualDisplayManager.shared.destroy()
-        }
+        setKeepAwakeDisplay(actual)
         Task {
             try? await KeepAwakeManager.shared.applyScreenLockOverride(actual)
         }

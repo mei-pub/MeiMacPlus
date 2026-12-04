@@ -5,12 +5,15 @@ import SwiftUI
 /// chosen action, and the synthetic emissions. A tuning aid for smoothing
 /// feel and blacklist coverage; opened from the menu or settings.
 final class ScrollMonitorWindowController: NSWindowController, NSWindowDelegate {
-    private var escapeToken: WindowEscapeCloser.Token?
 
-    private let refreshTimer: Timer
+    private let viewModel: ScrollMonitorViewModel
+    /// Refreshes the view while the window is on screen. The window outlives
+    /// a close, so the timer is armed again on every present().
+    private var refreshTimer: Timer?
 
     init(store: ScrollMonitorStore) {
         let viewModel = ScrollMonitorViewModel(store: store)
+        self.viewModel = viewModel
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
             styleMask: [.titled, .closable, .resizable],
@@ -24,27 +27,38 @@ final class ScrollMonitorWindowController: NSWindowController, NSWindowDelegate 
         // screens; without these the system can relocate or hide the window.
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.center()
-        let timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { _ in
-            viewModel.refresh()
-        }
-        refreshTimer = timer
         super.init(window: window)
         window.delegate = self
-        RunLoop.main.add(timer, forMode: .common)
-        escapeToken = WindowEscapeCloser.attach(to: window)
+        WindowEscapeCloser.attach(to: window)
     }
 
     required init?(coder: NSCoder) { nil }
 
     func present() {
+        startRefreshing()
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func windowWillClose(_ notification: Notification) {
-        refreshTimer.invalidate()
-        escapeToken?.invalidate()
+    func startRefreshing() {
+        guard refreshTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [viewModel] _ in
+            viewModel.refresh()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
     }
+
+    func stopRefreshing() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        stopRefreshing()
+    }
+
+    var isRefreshing: Bool { refreshTimer?.isValid ?? false }
 }
 
 @MainActor

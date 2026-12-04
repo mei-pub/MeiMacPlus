@@ -4,12 +4,15 @@ import SwiftUI
 /// Script console: streaming log output from the Lua runtime plus a REPL
 /// input line — the Hammerspoon console role, in MeiMacPlus clothing.
 final class ScriptConsoleWindowController: NSWindowController, NSWindowDelegate {
-    private var escapeToken: WindowEscapeCloser.Token?
 
-    private let refreshTimer: Timer
+    private let viewModel: ScriptConsoleViewModel
+    /// Refreshes the view while the window is on screen. The window outlives
+    /// a close, so the timer is armed again on every present().
+    private var refreshTimer: Timer?
 
     init(store: ScriptLogStore) {
         let viewModel = ScriptConsoleViewModel(store: store)
+        self.viewModel = viewModel
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 460),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -23,27 +26,38 @@ final class ScriptConsoleWindowController: NSWindowController, NSWindowDelegate 
         // screens; without these the system can relocate or hide the window.
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.center()
-        let timer = Timer(timeInterval: 1.0 / 10.0, repeats: true) { _ in
-            MainActor.assumeIsolated { viewModel.refresh() }
-        }
-        refreshTimer = timer
         super.init(window: window)
         window.delegate = self
-        RunLoop.main.add(timer, forMode: .common)
-        escapeToken = WindowEscapeCloser.attach(to: window)
+        WindowEscapeCloser.attach(to: window)
     }
 
     required init?(coder: NSCoder) { nil }
 
     func present() {
+        startRefreshing()
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func windowWillClose(_ notification: Notification) {
-        refreshTimer.invalidate()
-        escapeToken?.invalidate()
+    func startRefreshing() {
+        guard refreshTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 10.0, repeats: true) { [viewModel] _ in
+            MainActor.assumeIsolated { viewModel.refresh() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
     }
+
+    func stopRefreshing() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        stopRefreshing()
+    }
+
+    var isRefreshing: Bool { refreshTimer?.isValid ?? false }
 }
 
 @MainActor

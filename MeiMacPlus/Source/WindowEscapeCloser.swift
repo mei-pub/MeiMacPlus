@@ -1,26 +1,44 @@
 import AppKit
 
-/// Closes a window when the user presses Esc. Installs a local key monitor
-/// for the window's lifetime; the returned token must be invalidated when
-/// the window closes (windowWillClose).
+/// Closes a window when the user presses Esc in it.
+///
+/// The monitor is installed once and lives as long as the process. The
+/// window is referenced weakly: it stays covered every time it is reopened
+/// (the window controllers keep their windows after a close) and is never
+/// kept alive by the monitor.
 enum WindowEscapeCloser {
 
-    final class Token {
-        let monitor: Any
-        init(monitor: Any) { self.monitor = monitor }
-        func invalidate() { NSEvent.removeMonitor(monitor) }
+    static func attach(to window: NSWindow) {
+        weak var target = window
+        _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard let target, shouldClose(event, in: target) else { return event }
+            target.close()
+            return nil
+        }
     }
 
-    @discardableResult
-    static func attach(to window: NSWindow) -> Token? {
-        let token = Token(monitor: NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.window === window,
-                  event.keyCode == 53, // Esc
-                  event.modifierFlags.subtracting(.capsLock).isEmpty
-            else { return event }
-            window.close()
-            return nil
-        })
-        return token
+    /// Whether `event` is the close gesture for `window`: Esc on its own,
+    /// aimed at that window, with no input-method composition under way in
+    /// it. The monitor sees keys before the input method does, so a
+    /// composing text field keeps its first Esc — that one ends the
+    /// composition, as it does in other apps.
+    static func shouldClose(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard isPlainEscape(event),
+              (event.window ?? NSApp.keyWindow) === window
+        else { return false }
+        if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() {
+            return false
+        }
+        return true
+    }
+
+    /// Esc on its own. Caps Lock state and the device-dependent flag bits
+    /// are ignored.
+    private static func isPlainEscape(_ event: NSEvent) -> Bool {
+        event.keyCode == 53 &&
+            event.modifierFlags
+                .intersection(.deviceIndependentFlagsMask)
+                .subtracting(.capsLock)
+                .isEmpty
     }
 }

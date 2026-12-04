@@ -26,6 +26,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         window.center()
+        WindowEscapeCloser.attach(to: window)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -82,14 +83,6 @@ struct SettingsView: View {
             }
         }
         .frame(minWidth: 1000, minHeight: 520)
-        .background {
-            // Esc closes the settings window (hidden cancel-action button).
-            Button("") {
-                NSApp.keyWindow?.close()
-            }
-            .keyboardShortcut(.cancelAction)
-            .opacity(0)
-        }
     }
 
     @ViewBuilder
