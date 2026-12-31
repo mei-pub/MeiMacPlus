@@ -29,135 +29,285 @@ enum SpoonUsageStore {
     }
 }
 
-/// The bundled-Spoons manager: a native macOS Table (name | usage | switch)
-/// that fills the remaining pane height and scrolls on its own — no nested
-/// scroll containers, every spoon visible.
+enum SpoonFilterMode: String, CaseIterable, Identifiable {
+    case all
+    case enabled
+    case hotkey
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: return L("settings.spoons.filter.all")
+        case .enabled: return L("settings.spoons.filter.enabled")
+        case .hotkey: return L("settings.spoons.filter.hotkey")
+        }
+    }
+}
+
+/// Dedicated Spoons manager: searchable, filterable card-row list with
+/// native click-to-record hotkey capsules instead of a cramped 4-column table.
 struct SpoonsManagerCard: View {
     @ObservedObject private var settings = AppSettings.shared
     @State private var filter = ""
-
+    @State private var filterMode: SpoonFilterMode = .all
 
     private var visible: [SpoonSummary] {
-        SpoonCatalog.all.filter {
-            filter.isEmpty ||
-                $0.name.localizedCaseInsensitiveContains(filter) ||
-                $0.zh.contains(filter) || $0.en.localizedCaseInsensitiveContains(filter)
+        SpoonCatalog.all.filter { spoon in
+            switch filterMode {
+            case .all:
+                break
+            case .enabled:
+                if !settings.spoonsEnabled.contains(spoon.name) { return false }
+            case .hotkey:
+                let triggers = usage(for: spoon.name)?.triggers ?? []
+                if !triggers.contains("hotkey") { return false }
+            }
+            if filter.isEmpty { return true }
+            let u = usage(for: spoon.name)
+            return spoon.name.localizedCaseInsensitiveContains(filter)
+                || spoon.zh.localizedCaseInsensitiveContains(filter)
+                || spoon.en.localizedCaseInsensitiveContains(filter)
+                || (u?.text?.localizedCaseInsensitiveContains(filter) ?? false)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                TextField(L("settings.spoons.filter"), text: $filter)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 260)
-                Spacer()
-                Text(L("settings.spoons.count", settings.spoonsEnabled.count, SpoonCatalog.all.count))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            PaneHeader(
+                L("settings.section.spoons"),
+                subtitle: L("settings.spoons.subtitle")
+            ) {
+                StatusPill(
+                    text: L("settings.spoons.count", settings.spoonsEnabled.count, SpoonCatalog.all.count),
+                    color: settings.spoonsEnabled.isEmpty ? .secondary : .accentColor,
+                    showDot: !settings.spoonsEnabled.isEmpty
+                )
             }
-            Table(visible) {
-                TableColumn(L("settings.spoons.col.name")) { spoon in
-                    HStack(spacing: 4) {
-                        Image(systemName: usageBadgeIcon(for: spoon.name))
-                            .font(.system(size: 8))
-                            .foregroundStyle(.orange)
-                        Text(spoon.name)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+
+            if !settings.scriptEnabled {
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(.orange)
+                    Text(L("settings.spoons.disabledBanner"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(L("settings.spoons.enableScript")) {
+                        settings.scriptEnabled = true
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.orange.opacity(0.10))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.25), lineWidth: 1)
+                )
+            }
+
+            // Search + Filter pills
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    TextField(L("settings.spoons.filter"), text: $filter)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                    if !filter.isEmpty {
+                        Button {
+                            filter = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .width(160)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                )
 
-                TableColumn(L("settings.spoons.col.usage")) { spoon in
-                    usageText(for: spoon)
+                HStack(spacing: 4) {
+                    ForEach(SpoonFilterMode.allCases) { mode in
+                        Button {
+                            filterMode = mode
+                        } label: {
+                            Text(mode.label)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(filterMode == mode ? Color.white : Color.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(filterMode == mode ? Color.accentColor : Color.primary.opacity(0.05))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-
-                TableColumn(L("settings.spoons.col.params")) { spoon in
-                    paramsCell(for: spoon)
-                }
-
-                TableColumn(L("settings.spoons.col.toggle")) { spoon in
-                    Toggle("", isOn: binding(for: spoon.name))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                }
-                .width(56)
             }
-            .frame(height: 300)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.primary.opacity(0.03))
-            )
-            Text(L("settings.spoons.footer"))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+
+            // Scrollable Card List
+            SurfaceCard {
+                if visible.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.tertiary)
+                        Text(L("settings.spoons.empty"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 140)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(visible.enumerated()), id: \.element.id) { idx, spoon in
+                                if idx > 0 {
+                                    CardDivider()
+                                }
+                                spoonRow(spoon)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity)
         }
     }
 
-    /// 参数 column: components follow the spoon's DECLARED trigger
-    /// capability — hotkey-capable spoons get modifiers+key, others get a
-    /// hint (auto / needs init.lua configuration).
     @ViewBuilder
-    private func paramsCell(for spoon: SpoonSummary) -> some View {
-        let declared = usage(for: spoon.name)?.triggers ?? ["external"]
-        let type = declared.contains("hotkey") ? "hotkey" : "auto"
-        if type == "hotkey" {
-            HStack(spacing: 6) {
-                modToggle(spoon.name, "⌘", "cmd")
-                modToggle(spoon.name, "⌥", "alt")
-                modToggle(spoon.name, "⌃", "ctrl")
-                modToggle(spoon.name, "⇧", "shift")
-                TextField("key", text: keyBinding(for: spoon.name))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 70)
+    private func spoonRow(_ spoon: SpoonSummary) -> some View {
+        let isEnabled = settings.spoonsEnabled.contains(spoon.name)
+        let u = usage(for: spoon.name)
+        let descriptionText = (u?.text?.isEmpty == false ? u?.text : nil) ?? spoon.zh
+
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(spoon.name)
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    if isEnabled {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 6, height: 6)
+                    }
+
+                    if let triggerNote = u?.trigger, !triggerNote.isEmpty {
+                        Text(triggerNote)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    }
+                }
+
+                Text(descriptionText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-        } else if type == "interval" {
-            HStack(spacing: 6) {
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 12) {
+                triggerControl(for: spoon)
+
+                Toggle("", isOn: enableBinding(for: spoon.name))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, UIMetrics.rowHorizontalPadding)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func triggerControl(for spoon: SpoonSummary) -> some View {
+        let declared = usage(for: spoon.name)?.triggers ?? ["external"]
+        if declared.contains("hotkey") {
+            HotkeyRecorderView(
+                mods: modsBinding(for: spoon.name),
+                key: keyBinding(for: spoon.name)
+            )
+        } else if declared.contains("interval") {
+            HStack(spacing: 4) {
                 TextField("", value: minutesBinding(for: spoon.name), format: .number)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 50)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(width: 44)
                 Text(L("settings.spoons.trigger.minutes"))
-                    .font(.footnote)
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
         } else if declared.contains("external") {
-            Text(L("settings.spoons.trigger.externalHint"))
-                .font(.footnote)
+            Text(L("settings.spoons.how.config"))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
         } else {
-            Text(L("settings.spoons.trigger.autoHint"))
-                .font(.footnote)
+            Text(L("settings.spoons.how.auto"))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
         }
     }
 
-    private func modToggle(_ name: String, _ label: String, _ mod: String) -> some View {
-        let binding = Binding(
-            get: { settings.spoonsTriggers[name]?.mods.contains(mod) ?? false },
-            set: { on in
+    private func usage(for name: String) -> SpoonUsage? {
+        SpoonUsageStore.usage(for: name)
+    }
+
+    private func modsBinding(for name: String) -> Binding<[String]> {
+        Binding(
+            get: { settings.spoonsTriggers[name]?.mods ?? [] },
+            set: { newMods in
                 var cfg = settings.spoonsTriggers[name] ?? SpoonTrigger()
                 cfg.type = "hotkey"
-                var set = Set(cfg.mods)
-                if on { set.insert(mod) } else { set.remove(mod) }
-                cfg.mods = ["cmd", "alt", "ctrl", "shift"].filter { set.contains($0) }
+                cfg.mods = newMods
                 settings.spoonsTriggers[name] = cfg
-            })
-        return Toggle(label, isOn: binding)
-            .toggleStyle(.checkbox)
-            .font(.system(size: 11))
+            }
+        )
     }
 
     private func keyBinding(for name: String) -> Binding<String> {
         Binding(
             get: { settings.spoonsTriggers[name]?.key ?? "" },
-            set: { k in
+            set: { newKey in
                 var cfg = settings.spoonsTriggers[name] ?? SpoonTrigger()
                 cfg.type = "hotkey"
-                cfg.key = k
+                cfg.key = newKey
                 settings.spoonsTriggers[name] = cfg
-            })
+            }
+        )
     }
 
     private func minutesBinding(for name: String) -> Binding<Int> {
@@ -168,39 +318,11 @@ struct SpoonsManagerCard: View {
                 cfg.type = "interval"
                 cfg.minutes = max(1, m)
                 settings.spoonsTriggers[name] = cfg
-            })
-    }
-
-    /// ⚡ auto / 🎚 needs-config badge
-    private func usageBadgeIcon(for name: String) -> String {
-        usage(for: name)?.how == "config" ? "slider.horizontal.3" : "bolt.fill"
-    }
-
-    private func usage(for name: String) -> SpoonUsage? {
-        SpoonUsageStore.usage(for: name)
-    }
-
-    /// Column cell: hand-written user-view usage; trigger on its own line.
-    @ViewBuilder
-    private func usageText(for spoon: SpoonSummary) -> some View {
-        let usage = usage(for: spoon.name)
-        VStack(alignment: .leading, spacing: 2) {
-            let text = usage?.text?.isEmpty == false ? usage!.text! : spoon.zh
-            if let trigger = usage?.trigger, !trigger.isEmpty {
-                Text(trigger)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.orange)
             }
-            Text(text)
-                .font(.system(size: 11))
-                .foregroundStyle(.primary.opacity(0.85))
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 2)
+        )
     }
 
-    private func binding(for name: String) -> Binding<Bool> {
+    private func enableBinding(for name: String) -> Binding<Bool> {
         Binding(
             get: { settings.spoonsEnabled.contains(name) },
             set: { on in

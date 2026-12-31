@@ -140,6 +140,23 @@ final class WindowLifecycleTests: XCTestCase {
         XCTAssertFalse(window.isVisible, "the next Esc closes the window")
     }
 
+    func testEscapeIsSuppressedWhileHotkeyRecording() {
+        let window = ghostWindow()
+        opened.append(window)
+        WindowEscapeCloser.attach(to: window)
+        window.orderBack(nil)
+
+        WindowEscapeCloser.isSuppressed = true
+        defer { WindowEscapeCloser.isSuppressed = false }
+
+        NSApp.sendEvent(escape(in: window))
+        XCTAssertTrue(window.isVisible, "Esc must not close window while suppressed for hotkey recording")
+
+        WindowEscapeCloser.isSuppressed = false
+        NSApp.sendEvent(escape(in: window))
+        XCTAssertFalse(window.isVisible, "Esc closes window once suppression ends")
+    }
+
     // MARK: - Refresh timers
 
     func testConsoleRefreshFollowsTheWindowAcrossAReopen() {
