@@ -8,6 +8,10 @@ import AppKit
 /// kept alive by the monitor.
 enum WindowEscapeCloser {
 
+    /// Temporarily suppresses Esc-to-close while a modal inline control
+    /// (such as the hotkey recorder capsule) is capturing keystrokes.
+    static var isSuppressed = false
+
     static func attach(to window: NSWindow) {
         weak var target = window
         _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -23,7 +27,8 @@ enum WindowEscapeCloser {
     /// composing text field keeps its first Esc — that one ends the
     /// composition, as it does in other apps.
     static func shouldClose(_ event: NSEvent, in window: NSWindow) -> Bool {
-        guard isPlainEscape(event),
+        guard !isSuppressed,
+              isPlainEscape(event),
               (event.window ?? NSApp.keyWindow) === window
         else { return false }
         if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() {

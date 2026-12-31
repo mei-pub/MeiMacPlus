@@ -27,6 +27,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// off another helper round-trip (launch-time sync, revert-after-failure).
     private var applyingKeepAwake = false
 
+    private lazy var keepAwakeCoordinator: KeepAwakeCoordinator = KeepAwakeCoordinator(
+        apply: { desired in
+            try await KeepAwakeManager.shared.apply(desired)
+        },
+        onSuccess: { [weak self] finalDesired in
+            self?.finishKeepAwakeApply(finalDesired)
+        },
+        onError: { [weak self] failedDesired, error in
+            self?.handleKeepAwakeApplyError(failedDesired: failedDesired, error: error)
+        }
+    )
+
+    /// Windows that were visible right before a keep-awake virtual display
+    /// transition; restored synchronously AND asynchronously when WindowServer
+    /// finishes reconfiguring screens.
+    private var pendingKeepAwakeRestore: [DroppedWindowRestore.Snapshot] = []
+    private var keepAwakeRestoreWorkItems: [DispatchWorkItem] = []
+    private var windowCloseObserver: NSObjectProtocol?
+    private var screenParamsObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+
     /// Active hold session, if any.
     private var engine: HoldEngine?
     private var ticker: Timer?
@@ -34,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var trustWatchdog: Timer?
     private var lastKnownTrusted: Bool?
     private var screenLockHealTimer: Timer?
+    private var keepAwakeWatchdogTimer: Timer?
+    private var keepAwakeWatchdogInFlight = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard ensureSingleInstance() else {
@@ -41,7 +64,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // Load the bundled AppIcon.icns directly so the Dock tile, About panel,
+        // and popover header always reflect the latest icon even if macOS
+        // IconServices still holds a cached copy from an older build.
+        if let icnsURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let freshIcon = NSImage(contentsOf: icnsURL) {
+            NSApp.applicationIconImage = freshIcon
+        }
+
         wireMenuBar()
+        installWindowLifecycleObservers()
         interceptor.delegate = self
         settings.onChange = { [weak self] change in
             self?.settingsDidChange(change)
@@ -92,6 +124,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
             MainActor.assumeIsolated { self?.healScreenLockChannelIfNeeded() }
         }
+
+        // Drift watchdog: external power tools or macOS power-profile updates
+        // can reset `pmset disablesleep` back to 0 while Keep Awake is enabled,
+        // causing unexpected Clamshell Sleep and locking the screen. Check
+        // periodically and on wake, and silently re-apply if it drifted.
+        let keepAwakeWatchdog = Timer(timeInterval: 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reconcileKeepAwakeIfDrifted()
+            }
+        }
+        RunLoop.main.add(keepAwakeWatchdog, forMode: .common)
+        keepAwakeWatchdogTimer = keepAwakeWatchdog
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reconcileKeepAwakeIfDrifted()
+            }
+        }
     }
 
     private func healScreenLockChannelIfNeeded() {
@@ -126,7 +180,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let observer = windowCloseObserver {
+            NotificationCenter.default.removeObserver(observer)
+            windowCloseObserver = nil
+        }
+        if let observer = screenParamsObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenParamsObserver = nil
+        }
+        if let observer = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            wakeObserver = nil
+        }
+        keepAwakeRestoreWorkItems.forEach { $0.cancel() }
+        keepAwakeRestoreWorkItems.removeAll()
         trustWatchdog?.invalidate()
+        screenLockHealTimer?.invalidate()
+        keepAwakeWatchdogTimer?.invalidate()
         interceptor.stop()
         endSession(cancel: true)
         scrollEngine.stop()
@@ -191,7 +261,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func setLoginItemEnabled(_ enabled: Bool) { _ = LoginItemManager.setEnabled(enabled) }
 
     @objc func openPreferencesWindow() { showSettings() }
-    @objc func closePreferencesWindow() { settingsWindow?.window?.orderOut(nil) }
+    @objc func closePreferencesWindow() {
+        settingsWindow?.window?.orderOut(nil)
+        syncDockActivationPolicy()
+    }
 
     /// NSServices handler ("Send to MeiMacPlus" service): forwards selected
     /// text to the user's hs.textDroppedToDockIconCallback, like upstream.
@@ -348,19 +421,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.runModal()
     }
 
-    /// Apply the persisted behavior switches (dock icon / menu icon /
-    /// console-on-top) — Hammerspoon-preferences parity. Also makes the
-    /// menu-bar icon live in the status bar again after hs.menuIcon(false).
+    /// Apply the persisted behavior switches (menu icon / console-on-top) and
+    /// reconcile Dock visibility with whether any app window is currently open.
     private func applyBehavior() {
-        NSApp.setActivationPolicy(
-            settings.dockIconVisible ? .regular : .accessory)
+        syncDockActivationPolicy()
         menuBar.setIconVisible(settings.menuBarIconVisible)
         if let win = scriptConsoleWindow?.window {
             win.level = settings.consoleOnTop ? .floating : .normal
         }
     }
 
-    /// Clicking the (optional) dock icon reopens settings.
+    private func installWindowLifecycleObservers() {
+        windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                guard let self, let closed = notification.object as? NSWindow else { return }
+                // Never resurrect a window the user intentionally closed.
+                self.pendingKeepAwakeRestore.removeAll { $0.window === closed }
+                self.syncDockActivationPolicy(excluding: closed)
+            }
+        }
+
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.restorePendingKeepAwakeWindows()
+            }
+        }
+    }
+
+    /// Shows the Dock icon whenever at least one app window is open (visible
+    /// or miniaturized), and returns to menu-bar-only `.accessory` once all
+    /// windows are closed.
+    private func syncDockActivationPolicy(excluding closedWindow: NSWindow? = nil) {
+        guard !Self.isRunningTests else { return }
+        let target = DroppedWindowRestore.activationPolicy(
+            for: managedAppWindows,
+            excluding: closedWindow
+        )
+        if NSApp.activationPolicy() != target {
+            NSApp.setActivationPolicy(target)
+        }
+    }
+
+    /// Promotes the app to `.regular` right before presenting a window so the
+    /// Dock icon appears immediately alongside the window.
+    private func promoteToRegularForWindow() {
+        guard !Self.isRunningTests else { return }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+    }
+
+    /// Clicking the Dock icon reopens settings if no window is visible.
     func applicationShouldHandleReopen(_ application: NSApplication,
                                        hasVisibleWindows flag: Bool) -> Bool {
         if !flag { showSettings() }
@@ -442,6 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showScriptConsole() {
+        promoteToRegularForWindow()
         if scriptConsoleWindow == nil {
             scriptConsoleWindow = ScriptConsoleWindowController(store: scriptLogStore)
         }
@@ -450,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showScriptHelp() {
+        promoteToRegularForWindow()
         if scriptHelpWindow == nil {
             scriptHelpWindow = ScriptHelpWindowController()
         }
@@ -592,19 +713,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !applyingKeepAwake else { return }
         let desired = settings.keepAwakeOnLidClose
         sessionLog.notice("keep-awake toggle → \(desired, privacy: .public)")
-        Task {
+        keepAwakeCoordinator.request(desired)
+    }
+
+    private func finishKeepAwakeApply(_ desired: Bool) {
+        // pmset layer confirmed; now the display-sleep assertion
+        // (open lid stays lit) and the virtual display (lid close
+        // migrates the session onto it, so the internal panel's
+        // power-off never becomes a sleep event -> no lock).
+        KeepAwakeManager.shared.setDisplaySleepAssertion(desired)
+        setKeepAwakeDisplay(desired)
+        menuBar.refresh()
+        Task { [weak self] in
             do {
-                try await KeepAwakeManager.shared.apply(desired)
-                // pmset layer confirmed; now the display-sleep assertion
-                // (open lid stays lit) and the virtual display (lid close
-                // migrates the session onto it, so the internal panel's
-                // power-off never becomes a sleep event -> no lock).
-                KeepAwakeManager.shared.setDisplaySleepAssertion(desired)
-                setKeepAwakeDisplay(desired)
                 try await KeepAwakeManager.shared.applyScreenLockOverride(desired)
             } catch KeepAwakeManager.KeepAwakeError.cancelled {
-                sessionLog.notice("keep-awake change cancelled by user")
-                revertKeepAwake()
+                sessionLog.notice("keep-awake screen-lock override cancelled by user")
             } catch let error as KeepAwakeManager.KeepAwakeError {
                 if case .screenLockChannelBroken = error {
                     // pmset + assertion + virtual display already succeeded —
@@ -613,43 +737,161 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     sessionLog.error("screen-lock channel broken (suppression active): \(String(describing: error), privacy: .public)")
                     if !UserDefaults.standard.bool(forKey: "keepAwakeBrokenNoticeShown") {
                         UserDefaults.standard.set(true, forKey: "keepAwakeBrokenNoticeShown")
-                        alertKeepAwakeFailure(error)
+                        self?.alertKeepAwakeFailure(error)
                     }
                 } else {
-                    sessionLog.error("keep-awake change failed: \(String(describing: error), privacy: .public)")
-                    alertKeepAwakeFailure(error)
-                    revertKeepAwake()
+                    sessionLog.error("keep-awake screen-lock override failed: \(String(describing: error), privacy: .public)")
                 }
             } catch {
-                sessionLog.error("keep-awake change failed: \(String(describing: error), privacy: .public)")
-                alertKeepAwakeFailure(error)
-                revertKeepAwake()
+                sessionLog.error("keep-awake screen-lock override failed: \(String(describing: error), privacy: .public)")
             }
         }
     }
 
-    /// The app's tool windows. Their controllers are cached, so a window
-    /// object exists (and outlives) every open/close of its view.
-    private var toolWindows: [NSWindow] {
-        [
-            settingsWindow?.window, scriptConsoleWindow?.window,
-            scriptHelpWindow?.window, scrollMonitorWindow?.window,
-        ].compactMap { $0 }
+    private func handleKeepAwakeApplyError(failedDesired: Bool, error: Error) {
+        Task { [weak self] in
+            guard let self else { return }
+            let actual = await Task.detached(priority: .utility) {
+                KeepAwakeManager.readSystemDisablesSleep()
+            }.value ?? !failedDesired
+            if case KeepAwakeManager.KeepAwakeError.cancelled = error {
+                sessionLog.notice("keep-awake change cancelled by user")
+                self.revertKeepAwake(to: actual)
+                return
+            }
+            sessionLog.error("keep-awake change failed: \(String(describing: error), privacy: .public)")
+            self.revertKeepAwake(to: actual)
+            self.alertKeepAwakeFailure(error)
+        }
     }
 
-    /// Create or destroy the keep-awake virtual display. That reconfigures
-    /// the screens, which can make AppKit order our windows out; the windows
-    /// that were on screen before are brought back, and only those — the
-    /// toggle is in the menu, and must never surface a window the user had
-    /// not opened (or had already closed).
+    /// Checks whether `pmset disablesleep`, the display-sleep assertion, or
+    /// the virtual display have drifted away from an enabled Keep Awake
+    /// toggle (e.g., reset by another power manager or macOS power profile
+    /// update) and heals them silently without prompting.
+    private func reconcileKeepAwakeIfDrifted() {
+        guard settings.keepAwakeOnLidClose,
+              !applyingKeepAwake,
+              !keepAwakeCoordinator.isApplying,
+              !keepAwakeWatchdogInFlight
+        else { return }
+        keepAwakeWatchdogInFlight = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.keepAwakeWatchdogInFlight = false }
+            let actual = await Task.detached(priority: .utility) {
+                KeepAwakeManager.readSystemDisablesSleep()
+            }.value
+            guard self.settings.keepAwakeOnLidClose, !self.keepAwakeCoordinator.isApplying else {
+                return
+            }
+            if actual == false {
+                sessionLog.notice("keep-awake watchdog: SleepDisabled drifted to 0 — re-applying silently")
+                let ok = await KeepAwakeManager.shared.reapplySilently(true)
+                if ok {
+                    sessionLog.notice("keep-awake watchdog: SleepDisabled restored to 1")
+                } else {
+                    sessionLog.error("keep-awake watchdog: failed to restore SleepDisabled")
+                }
+            }
+            if !KeepAwakeManager.shared.isDisplaySleepAssertionActive {
+                sessionLog.notice("keep-awake watchdog: re-creating display-sleep assertion")
+                KeepAwakeManager.shared.setDisplaySleepAssertion(true)
+            }
+            if !VirtualDisplayManager.shared.isActive {
+                sessionLog.notice("keep-awake watchdog: re-creating virtual display")
+                self.setKeepAwakeDisplay(true)
+            }
+        }
+    }
+
+    /// The app's managed windows (tool windows, permission guide, and the
+    /// standard About panel if open). Used both to drive automatic Dock
+    /// visibility and to recover windows across Keep-Awake display changes.
+    private var managedAppWindows: [NSWindow] {
+        var list: [NSWindow] = [
+            settingsWindow?.window,
+            scriptConsoleWindow?.window,
+            scriptHelpWindow?.window,
+            scrollMonitorWindow?.window,
+            permissionGuide?.window,
+        ].compactMap { $0 }
+        for win in NSApp.windows where win.className.contains("About") {
+            if !list.contains(where: { $0 === win }) {
+                list.append(win)
+            }
+        }
+        return list
+    }
+
+    /// Create or destroy the keep-awake virtual display. CoreGraphics
+    /// reconfigures screens asynchronously (posting
+    /// `didChangeScreenParametersNotification` 100–1500ms later), which can
+    /// make AppKit order our windows out or relocate them onto the headless
+    /// virtual display. Snapshot visible windows beforehand and restore them
+    /// immediately, on screen-parameter notifications, and on short follow-ups.
     private func setKeepAwakeDisplay(_ on: Bool) {
-        let onScreen = DroppedWindowRestore.onScreen(toolWindows)
+        keepAwakeRestoreWorkItems.forEach { $0.cancel() }
+        keepAwakeRestoreWorkItems.removeAll()
+
+        // Keep the menu bar popover open across the virtual-display transition
+        // so toggling Keep Awake from the popover never auto-dismisses it.
+        menuBar.holdPopoverAcrossDisplayChange()
+
+        let snapshot = DroppedWindowRestore.capture(managedAppWindows)
         if on {
             VirtualDisplayManager.shared.create()
         } else {
             VirtualDisplayManager.shared.destroy()
         }
-        DroppedWindowRestore.restore(onScreen)
+
+        if snapshot.isEmpty {
+            pendingKeepAwakeRestore = []
+            if menuBar.isPopoverShown {
+                for delay in [0.15, 0.5, 1.2] {
+                    let item = DispatchWorkItem { [weak self] in
+                        MainActor.assumeIsolated {
+                            self?.menuBar.keepPopoverOnScreenIfShown()
+                        }
+                    }
+                    keepAwakeRestoreWorkItems.append(item)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+                }
+            }
+            return
+        }
+
+        pendingKeepAwakeRestore = snapshot
+        restorePendingKeepAwakeWindows()
+
+        for delay in [0.15, 0.5, 1.2] {
+            let item = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.restorePendingKeepAwakeWindows()
+                }
+            }
+            keepAwakeRestoreWorkItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+
+        let clearItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.pendingKeepAwakeRestore.removeAll()
+                self?.keepAwakeRestoreWorkItems.removeAll()
+            }
+        }
+        keepAwakeRestoreWorkItems.append(clearItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: clearItem)
+    }
+
+    private func restorePendingKeepAwakeWindows() {
+        menuBar.keepPopoverOnScreenIfShown()
+        guard !pendingKeepAwakeRestore.isEmpty else { return }
+        DroppedWindowRestore.restoreSnapshots(
+            pendingKeepAwakeRestore,
+            avoidingDisplayID: VirtualDisplayManager.shared.virtualDisplay?.displayID
+        )
+        syncDockActivationPolicy()
     }
 
     /// The toggle's stored value must reflect what the system actually does:
@@ -660,7 +902,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let actual = await Task.detached(priority: .utility) {
                 KeepAwakeManager.readSystemDisablesSleep()
             }.value
-            guard let actual else { return }
+            guard let actual else {
+                if settings.keepAwakeOnLidClose {
+                    KeepAwakeManager.shared.setDisplaySleepAssertion(true)
+                    setKeepAwakeDisplay(true)
+                    menuBar.refresh()
+                }
+                return
+            }
             // The user's intent (stored toggle) outranks the system state:
             // a previous apply can be interrupted (app killed mid-helper-
             // write during an update relaunch), leaving pmset stale. Re-run
@@ -685,12 +934,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Puts the toggle back to the (unchanged) system state.
-    private func revertKeepAwake() {
+    /// Puts the toggle back to the actual system state without re-entering
+    /// `applyKeepAwake()`.
+    private func revertKeepAwake(to actual: Bool) {
         applyingKeepAwake = true
-        settings.keepAwakeOnLidClose.toggle()
+        if settings.keepAwakeOnLidClose != actual {
+            settings.keepAwakeOnLidClose = actual
+        }
         applyingKeepAwake = false
-        let actual = settings.keepAwakeOnLidClose
         KeepAwakeManager.shared.setDisplaySleepAssertion(actual)
         setKeepAwakeDisplay(actual)
         Task {
@@ -711,6 +962,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Windows
 
     func showSettings() {
+        promoteToRegularForWindow()
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController()
         }
@@ -718,6 +970,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showScrollMonitor() {
+        promoteToRegularForWindow()
         if scrollMonitorWindow == nil {
             scrollMonitorWindow = ScrollMonitorWindowController(store: scrollEngine.monitor)
         }
@@ -725,6 +978,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showPermissionGuide() {
+        promoteToRegularForWindow()
         if permissionGuide == nil {
             let guide = PermissionGuideWindowController()
             guide.onPermissionGranted = { [weak self] in
@@ -737,6 +991,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showAbout() {
+        promoteToRegularForWindow()
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(
             options: [

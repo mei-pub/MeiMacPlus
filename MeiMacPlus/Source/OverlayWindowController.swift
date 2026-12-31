@@ -19,69 +19,83 @@ struct OverlayView: View {
         VStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .stroke(Color.primary.opacity(0.10), lineWidth: 9)
+                    .stroke(Color.primary.opacity(0.10), lineWidth: 7)
                 Circle()
-                    .trim(from: 0, to: model.completed ? 1 : max(0.003, model.fraction))
+                    .trim(from: 0, to: model.completed ? 1 : max(0.004, model.fraction))
                     .stroke(
-                        AngularGradient(
-                            colors: [Color(nsColor: NSColor.systemBlue.withAlphaComponent(0.75)),
-                                     Color(nsColor: NSColor.controlAccentColor)],
-                            center: .center
-                        ),
-                        style: StrokeStyle(lineWidth: 9, lineCap: .round)
+                        model.completed
+                            ? AnyShapeStyle(Color.green)
+                            : AnyShapeStyle(
+                                AngularGradient(
+                                    colors: [
+                                        Color(nsColor: NSColor.systemBlue.withAlphaComponent(0.75)),
+                                        Color(nsColor: NSColor.controlAccentColor)
+                                    ],
+                                    center: .center
+                                )
+                            ),
+                        style: StrokeStyle(lineWidth: 7, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
                     .animation(.linear(duration: 1 / 60), value: model.fraction)
 
                 if model.completed {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 40, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color(nsColor: .controlAccentColor))
+                        .font(.system(size: 36, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.green)
                 } else {
                     Text(verbatim: "Q")
-                        .font(.system(size: 44, weight: .semibold, design: .rounded))
+                        .font(.system(size: 40, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary)
                         .overlay(alignment: .topTrailing) {
                             Text(verbatim: "⌘")
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.secondary)
-                                .offset(x: 14, y: 2)
+                                .offset(x: 13, y: 2)
                         }
                 }
             }
-            .frame(width: 128, height: 128)
+            .frame(width: 108, height: 108)
 
             if !model.appName.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     if let icon = model.appIcon {
                         Image(nsImage: icon)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 18, height: 18)
                     }
                     Text(model.appName)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                .frame(maxWidth: 210)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+                .frame(maxWidth: 184)
             }
 
             if model.completed {
                 Text(L("overlay.quitting"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.green)
             } else {
                 Text(L("overlay.hint", model.remaining))
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
         }
-        .padding(EdgeInsets(top: 26, leading: 30, bottom: 22, trailing: 30))
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .padding(EdgeInsets(top: 24, leading: 26, bottom: 20, trailing: 26))
+        .frame(width: 220, height: 242)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
         )
     }
 }
@@ -109,7 +123,7 @@ final class OverlayWindowController {
             p.contentView = hosting
         } else {
             p = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 260, height: 300),
+                contentRect: NSRect(x: 0, y: 0, width: 220, height: 242),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false

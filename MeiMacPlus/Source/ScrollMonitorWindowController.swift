@@ -64,6 +64,7 @@ final class ScrollMonitorWindowController: NSWindowController, NSWindowDelegate 
 @MainActor
 private final class ScrollMonitorViewModel: ObservableObject {
     @Published private(set) var records: [ScrollMonitorStore.Record] = []
+    @Published var isPaused = false
 
     private let store: ScrollMonitorStore
     private var startedAt: TimeInterval = CACurrentMediaTime()
@@ -73,6 +74,7 @@ private final class ScrollMonitorViewModel: ObservableObject {
     }
 
     func refresh() {
+        guard !isPaused else { return }
         records = store.snapshot()
     }
 
@@ -102,38 +104,58 @@ private struct ScrollMonitorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 10) {
+                StatusPill(
+                    text: viewModel.isPaused ? L("scrollmonitor.paused") : L("scrollmonitor.live"),
+                    color: viewModel.isPaused ? .orange : .teal
+                )
                 Text(L("scrollmonitor.hint"))
-                    .font(.footnote)
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer()
+                Button(viewModel.isPaused ? L("scrollmonitor.resume") : L("scrollmonitor.pause")) {
+                    viewModel.isPaused.toggle()
+                    if !viewModel.isPaused { viewModel.refresh() }
+                }
+                .controlSize(.small)
                 Button(L("scrollmonitor.clear")) { viewModel.clear() }
+                    .controlSize(.small)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.bar)
+
+            Divider()
 
             Table(viewModel.records) {
                 TableColumn(L("scrollmonitor.col.time")) { record in
-                    Text(viewModel.relativeTime(record)).monospacedDigit()
+                    Text(viewModel.relativeTime(record))
+                        .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
                 }
                 TableColumn(L("scrollmonitor.col.source")) { record in
                     Text(record.source.rawValue)
+                        .font(.system(size: 11))
                 }
                 TableColumn(L("scrollmonitor.col.delta")) { record in
-                    Text("↓\(record.dy ?? 0) →\(record.dx ?? 0)").monospacedDigit()
+                    Text("↓\(record.dy ?? 0) →\(record.dx ?? 0)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
                 }
                 TableColumn(L("scrollmonitor.col.decision")) { record in
                     let (label, color) = decisionLabel(record.decision)
-                    Text(label).foregroundStyle(color)
+                    StatusPill(text: label, color: color, showDot: false)
                 }
                 TableColumn(L("scrollmonitor.col.app")) { record in
                     Text(record.app ?? "—")
+                        .font(.system(size: 11))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             }
         }
-        .frame(minWidth: 480, minHeight: 320)
+        .frame(minWidth: 520, minHeight: 340)
         .onAppear { viewModel.refresh() }
     }
 }

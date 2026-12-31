@@ -1,15 +1,19 @@
 import AppKit
+import SwiftUI
 
 /// The menu bar (status item) facade: custom-drawn template icon that
-/// reflects the enabled state, and a menu exposing all controls.
+/// reflects the enabled state (and lights up amber during Keep Awake),
+/// opening a modern Control Center-style NSPopover.
 @MainActor
-final class MenuBarController: NSObject, NSMenuDelegate {
+final class MenuBarController: NSObject {
 
     private var statusItem: NSStatusItem?
-    private let menu = NSMenu()
+    private let popover = NSPopover()
+    private let popoverModel = MenuBarPopoverModel()
+    private var hostingController: NSHostingController<MenuBarPopoverView>?
+    private var holdPopoverWorkItem: DispatchWorkItem?
     private weak var owner: AppDelegate?
 
-    /// Menu rebuild requested right before presentation so state marks stay fresh.
     var onToggleEnabled: (() -> Void)?
     var onSetDelay: ((Int) -> Void)?
     var onOpenSettings: (() -> Void)?
@@ -27,13 +31,181 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func install(owner: AppDelegate) {
         self.owner = owner
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = Self.statusIcon(enabled: true, keepAwake: false)
-        item.button?.toolTip = L("menubar.tooltip")
+        if let button = item.button {
+            button.image = Self.statusIcon(enabled: true, keepAwake: false)
+            button.toolTip = L("menubar.tooltip")
+            button.action = #selector(togglePopover(_:))
+            button.target = self
+        }
         statusItem = item
 
-        menu.delegate = self
-        menu.autoenablesItems = false
-        item.menu = menu
+        wirePopoverActions()
+        popover.behavior = .transient
+        popover.animates = true
+        let hosting = NSHostingController(
+            rootView: MenuBarPopoverView(model: popoverModel)
+        )
+        hosting.sizingOptions = .preferredContentSize
+        hostingController = hosting
+        popover.contentViewController = hosting
+    }
+
+    private func wirePopoverActions() {
+        popoverModel.onToggleEnabled = { [weak self] in
+            self?.onToggleEnabled?()
+        }
+        popoverModel.onSetDelay = { [weak self] ms in
+            self?.onSetDelay?(ms)
+        }
+        popoverModel.onToggleKeepAwake = { [weak self] in
+            self?.onToggleKeepAwake?()
+        }
+        popoverModel.onToggleScroll = { [weak self] in
+            self?.onToggleScroll?()
+        }
+        popoverModel.onToggleScript = { [weak self] in
+            self?.onToggleScript?()
+        }
+        popoverModel.onToggleLoginItem = { [weak self] in
+            self?.onToggleLoginItem?()
+        }
+        popoverModel.onOpenSettings = { [weak self] in
+            self?.closePopover()
+            self?.onOpenSettings?()
+        }
+        popoverModel.onOpenScrollMonitor = { [weak self] in
+            self?.closePopover()
+            self?.onOpenScrollMonitor?()
+        }
+        popoverModel.onOpenScriptConsole = { [weak self] in
+            self?.closePopover()
+            self?.onOpenScriptConsole?()
+        }
+        popoverModel.onReloadScripts = { [weak self] in
+            self?.onReloadScripts?()
+        }
+        popoverModel.onOpenScriptHelp = { [weak self] in
+            self?.closePopover()
+            self?.onOpenScriptHelp?()
+        }
+        popoverModel.onGrantPermission = { [weak self] in
+            self?.closePopover()
+            self?.owner?.showPermissionGuide()
+        }
+        popoverModel.onOpenAbout = { [weak self] in
+            self?.closePopover()
+            self?.onOpenAbout?()
+        }
+        popoverModel.onQuit = { [weak self] in
+            self?.closePopover()
+            self?.onQuit?()
+        }
+    }
+
+    @objc private func togglePopover(_ sender: Any?) {
+        if popover.isShown {
+            closePopover()
+        } else if let button = statusItem?.button {
+            popoverModel.refresh()
+            if let hosting = hostingController {
+                let fitting = hosting.view.fittingSize
+                if fitting.width > 0 && fitting.height > 0 {
+                    popover.contentSize = NSSize(
+                        width: max(304, ceil(fitting.width)),
+                        height: ceil(fitting.height)
+                    )
+                }
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            if let popWindow = popover.contentViewController?.view.window {
+                popWindow.makeKey()
+                if let screen = button.window?.screen ?? NSScreen.main {
+                    let clamped = Self.clampedPopoverFrame(
+                        popWindow.frame,
+                        within: screen.visibleFrame,
+                        margin: 8
+                    )
+                    if clamped != popWindow.frame {
+                        popWindow.setFrame(clamped, display: true)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ensures the popover window stays completely inside the target screen's
+    /// visible frame (e.g. when the status item sits near the right edge).
+    static func clampedPopoverFrame(
+        _ frame: NSRect,
+        within visibleFrame: NSRect,
+        margin: CGFloat = 8
+    ) -> NSRect {
+        var result = frame
+        let minX = visibleFrame.minX + margin
+        let maxX = visibleFrame.maxX - margin - result.width
+        if maxX >= minX {
+            result.origin.x = min(max(result.origin.x, minX), maxX)
+        } else {
+            result.origin.x = visibleFrame.minX
+        }
+        let minY = visibleFrame.minY + margin
+        let maxY = visibleFrame.maxY - margin - result.height
+        if maxY >= minY {
+            result.origin.y = min(max(result.origin.y, minY), maxY)
+        } else {
+            result.origin.y = visibleFrame.minY
+        }
+        return result
+    }
+
+    func closePopover() {
+        holdPopoverWorkItem?.cancel()
+        holdPopoverWorkItem = nil
+        popover.behavior = .transient
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+    }
+
+    var isPopoverShown: Bool { popover.isShown }
+
+    /// Prevents AppKit from auto-closing the transient popover while a Keep
+    /// Awake virtual-display reconfiguration briefly resigns key / changes
+    /// screen parameters. Restores `.transient` once the display settles.
+    func holdPopoverAcrossDisplayChange(duration: TimeInterval = 1.8) {
+        guard popover.isShown else { return }
+        holdPopoverWorkItem?.cancel()
+        popover.behavior = .applicationDefined
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.popover.behavior = .transient
+                self.holdPopoverWorkItem = nil
+            }
+        }
+        holdPopoverWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: item)
+    }
+
+    /// Re-clamps the popover onto the status button's current screen if a
+    /// display reconfiguration shifted it while open.
+    func keepPopoverOnScreenIfShown() {
+        guard popover.isShown,
+              let popWindow = popover.contentViewController?.view.window,
+              let screen = statusItem?.button?.window?.screen ?? NSScreen.main
+        else { return }
+        let clamped = Self.clampedPopoverFrame(
+            popWindow.frame,
+            within: screen.visibleFrame,
+            margin: 8
+        )
+        if clamped != popWindow.frame {
+            popWindow.setFrame(clamped, display: true)
+        }
+        if !popWindow.isVisible {
+            popWindow.orderFrontRegardless()
+        }
     }
 
     /// Visibility of the menu bar icon itself (hs.menuIcon).
@@ -55,280 +227,77 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         statusItem?.button?.toolTip = settings.keepAwakeOnLidClose
             ? L("menubar.tooltip.awake")
             : L("menubar.tooltip")
-    }
-
-    // MARK: - NSMenuDelegate
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        rebuild()
-    }
-
-    // MARK: - Menu construction
-
-    private func rebuild() {
-        guard let owner else { return }
-        let settings = owner.settings
-        menu.removeAllItems()
-
-        let trusted = CmdQInterceptor.isProcessTrusted()
-
-        let statusLine = NSMenuItem(
-            title: trusted
-                ? (settings.enabled ? L("menubar.status.active") : L("menubar.status.paused"))
-                : L("menubar.status.noPermission"),
-            action: nil, keyEquivalent: ""
-        )
-        statusLine.isEnabled = false
-        menu.addItem(statusLine)
-        menu.addItem(.separator())
-
-        // Feature switches — mirrors the "Common Switches" card in Settings.
-        let enableItem = NSMenuItem(
-            title: L("menubar.quitProtection"),
-            action: #selector(toggleEnabled(_:)), keyEquivalent: ""
-        )
-        enableItem.target = self
-        enableItem.state = settings.enabled && trusted ? .on : .off
-        enableItem.isEnabled = trusted
-        menu.addItem(enableItem)
-
-        let delayMenu = NSMenu(title: L("menubar.delay"))
-        for ms in [500, 1000, 2000, 3000] {
-            let item = NSMenuItem(
-                title: L("menubar.delay.seconds", Double(ms) / 1000),
-                action: #selector(setDelay(_:)), keyEquivalent: ""
-            )
-            item.target = self
-            item.tag = ms
-            item.state = settings.delayMilliseconds == ms ? .on : .off
-            delayMenu.addItem(item)
-        }
-        let custom = NSMenuItem(
-            title: L("menubar.delay.custom"),
-            action: #selector(openSettings(_:)), keyEquivalent: ""
-        )
-        custom.target = self
-        delayMenu.addItem(.separator())
-        delayMenu.addItem(custom)
-
-        let delayItem = NSMenuItem(
-            title: L("menubar.delay"), action: nil, keyEquivalent: ""
-        )
-        delayItem.submenu = delayMenu
-        menu.addItem(delayItem)
-
-        let keepAwakeItem = NSMenuItem(
-            title: L("menubar.keepAwake"),
-            action: #selector(toggleKeepAwake(_:)), keyEquivalent: ""
-        )
-        keepAwakeItem.target = self
-        keepAwakeItem.state = settings.keepAwakeOnLidClose ? .on : .off
-        menu.addItem(keepAwakeItem)
-
-        let scrollItem = NSMenuItem(
-            title: L("menubar.scroll"),
-            action: #selector(toggleScroll(_:)), keyEquivalent: ""
-        )
-        scrollItem.target = self
-        scrollItem.state = settings.scrollEnabled && trusted ? .on : .off
-        scrollItem.isEnabled = trusted
-        menu.addItem(scrollItem)
-
-        let scriptItem = NSMenuItem(
-            title: L("menubar.scripting"),
-            action: #selector(toggleScript(_:)), keyEquivalent: ""
-        )
-        scriptItem.target = self
-        scriptItem.state = settings.scriptEnabled ? .on : .off
-        menu.addItem(scriptItem)
-
-        // Feature tools.
-        menu.addItem(.separator())
-
-        let scrollMonitorItem = NSMenuItem(
-            title: L("menubar.scrollMonitor"),
-            action: #selector(openScrollMonitor(_:)), keyEquivalent: ""
-        )
-        scrollMonitorItem.target = self
-        scrollMonitorItem.isEnabled = settings.scrollEnabled
-        menu.addItem(scrollMonitorItem)
-
-        let scriptConsoleItem = NSMenuItem(
-            title: L("menubar.scriptConsole"),
-            action: #selector(openScriptConsole(_:)), keyEquivalent: ""
-        )
-        scriptConsoleItem.target = self
-        scriptConsoleItem.isEnabled = settings.scriptEnabled
-        menu.addItem(scriptConsoleItem)
-
-        let reloadScriptsItem = NSMenuItem(
-            title: L("menubar.reloadScripts"),
-            action: #selector(reloadScripts(_:)), keyEquivalent: ""
-        )
-        reloadScriptsItem.target = self
-        reloadScriptsItem.isEnabled = settings.scriptEnabled
-        menu.addItem(reloadScriptsItem)
-
-        let scriptHelpItem = NSMenuItem(
-            title: L("menubar.scriptHelp"),
-            action: #selector(openScriptHelp(_:)), keyEquivalent: ""
-        )
-        scriptHelpItem.target = self
-        menu.addItem(scriptHelpItem)
-
-        // App section.
-        menu.addItem(.separator())
-
-        let settingsItem = NSMenuItem(
-            title: L("menubar.settings"),
-            action: #selector(openSettings(_:)), keyEquivalent: ","
-        )
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-
-        let loginItem = NSMenuItem(
-            title: L("menubar.launchAtLogin"),
-            action: #selector(toggleLoginItem(_:)), keyEquivalent: ""
-        )
-        loginItem.target = self
-        loginItem.state = LoginItemManager.isEnabled ? .on : .off
-        menu.addItem(loginItem)
-
-        if !trusted {
-            menu.addItem(.separator())
-            let permissionItem = NSMenuItem(
-                title: L("menubar.grantPermission"),
-                action: #selector(grantPermission(_:)), keyEquivalent: ""
-            )
-            permissionItem.target = self
-            menu.addItem(permissionItem)
-        }
-
-        menu.addItem(.separator())
-
-        let aboutItem = NSMenuItem(
-            title: L("menubar.about", appName()),
-            action: #selector(openAbout(_:)), keyEquivalent: ""
-        )
-        aboutItem.target = self
-        menu.addItem(aboutItem)
-
-        let quitItem = NSMenuItem(
-            title: L("menubar.quit", appName()),
-            action: #selector(quit(_:)), keyEquivalent: "q"
-        )
-        // The app's own Quit must not be subject to the hold delay.
-        quitItem.keyEquivalentModifierMask = []
-        quitItem.target = self
-        menu.addItem(quitItem)
-    }
-
-    private func appName() -> String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-            ?? "MeiMacPlus"
-    }
-
-    // MARK: - Actions
-
-    @objc private func toggleEnabled(_ sender: Any?) {
-        onToggleEnabled?()
-    }
-
-    @objc private func setDelay(_ sender: NSMenuItem) {
-        onSetDelay?(sender.tag)
-    }
-
-    @objc private func openSettings(_ sender: Any?) {
-        onOpenSettings?()
-    }
-
-    @objc private func toggleLoginItem(_ sender: Any?) {
-        onToggleLoginItem?()
-    }
-
-    @objc private func toggleKeepAwake(_ sender: Any?) {
-        onToggleKeepAwake?()
-    }
-
-    @objc private func toggleScroll(_ sender: Any?) {
-        onToggleScroll?()
-    }
-
-    @objc private func openScrollMonitor(_ sender: Any?) {
-        onOpenScrollMonitor?()
-    }
-
-    @objc private func openScriptConsole(_ sender: Any?) {
-        onOpenScriptConsole?()
-    }
-
-    @objc private func toggleScript(_ sender: Any?) {
-        onToggleScript?()
-    }
-
-    @objc private func reloadScripts(_ sender: Any?) {
-        onReloadScripts?()
-    }
-
-    @objc private func openScriptHelp(_ sender: Any?) {
-        onOpenScriptHelp?()
-    }
-
-    @objc private func grantPermission(_ sender: Any?) {
-        owner?.showPermissionGuide()
-    }
-
-    @objc private func openAbout(_ sender: Any?) {
-        onOpenAbout?()
-    }
-
-    @objc private func quit(_ sender: Any?) {
-        onQuit?()
+        popoverModel.refresh()
     }
 
     // MARK: - Status icon
 
-    /// Monochrome template icon: a thin ring (echoing the app icon) and a
-    /// centered "M+". Reduced opacity when both features are off. While
-    /// keep-awake is on, a non-template copy is filled orange (the same
-    /// treatment Awayke uses) so the icon reads as "lit".
+    /// Crisp Retina vector menu bar icon echoing the app icon: a 270° open
+    /// progress arc with a "+" tucked into the top-right gap and a bold
+    /// centered "M". Template monochrome in normal mode (dimmed when paused),
+    /// and warm amber when Keep Awake is active.
     static func statusIcon(enabled: Bool, keepAwake: Bool) -> NSImage {
-        let dimension = CGFloat(17)
-        let image = NSImage(size: NSSize(width: dimension, height: dimension))
-        image.lockFocus()
+        let dimension: CGFloat = 18
+        let alpha: CGFloat = (enabled || keepAwake) ? 1.0 : 0.36
+        let tintColor: NSColor = keepAwake
+            ? NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.08, alpha: 1.0)
+            : NSColor.black.withAlphaComponent(alpha)
 
-        let ink = NSColor.black.withAlphaComponent((enabled || keepAwake) ? 1.0 : 0.32)
+        let image = NSImage(size: NSSize(width: dimension, height: dimension), flipped: false) { _ in
+            let center = NSPoint(x: dimension / 2, y: dimension / 2)
+            let radius: CGFloat = 7.1
 
-        let rect = NSRect(x: 1.25, y: 1.25, width: dimension - 2.5, height: dimension - 2.5)
-        let path = NSBezierPath(ovalIn: rect)
-        path.lineWidth = 1.6
-        path.lineCapStyle = .round
+            // 1. 270° open progress arc (leaves top-right 12→3 o'clock open for the "+")
+            let arc = NSBezierPath()
+            arc.appendArc(
+                withCenter: center,
+                radius: radius,
+                startAngle: 5,
+                endAngle: 95,
+                clockwise: true
+            )
+            arc.lineWidth = 1.8
+            arc.lineCapStyle = .round
+            tintColor.setStroke()
+            arc.stroke()
 
-        ink.setStroke()
-        path.stroke()
+            // 2. Crisp vector "+" tucked into the top-right open notch
+            let plusCenter = NSPoint(x: center.x + 5.1, y: center.y + 5.1)
+            let arm: CGFloat = 2.15
+            let plus = NSBezierPath()
+            plus.move(to: NSPoint(x: plusCenter.x - arm, y: plusCenter.y))
+            plus.line(to: NSPoint(x: plusCenter.x + arm, y: plusCenter.y))
+            plus.move(to: NSPoint(x: plusCenter.x, y: plusCenter.y - arm))
+            plus.line(to: NSPoint(x: plusCenter.x, y: plusCenter.y + arm))
+            plus.lineWidth = 1.55
+            plus.lineCapStyle = .round
+            plus.stroke()
 
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 7.5, weight: .semibold),
-            .foregroundColor: ink,
-        ]
-        let glyph = NSAttributedString(string: "M+", attributes: attributes)
-        let size = glyph.size()
-        glyph.draw(at: NSPoint(
-            x: rect.midX - size.width / 2,
-            y: rect.midY - size.height / 2
-        ))
+            // 3. Crisp geometric "M" centered inside the ring
+            let mW: CGFloat = 6.2
+            let mH: CGFloat = 5.8
+            let left = center.x - mW / 2 - 0.15
+            let right = center.x + mW / 2 - 0.15
+            let bottom = center.y - mH / 2 - 0.2
+            let top = center.y + mH / 2 - 0.2
+            let midX = (left + right) / 2
+            let midY = bottom + mH * 0.36
 
-        image.unlockFocus()
-        image.isTemplate = true
+            let mPath = NSBezierPath()
+            mPath.move(to: NSPoint(x: left, y: bottom))
+            mPath.line(to: NSPoint(x: left, y: top))
+            mPath.line(to: NSPoint(x: midX, y: midY))
+            mPath.line(to: NSPoint(x: right, y: top))
+            mPath.line(to: NSPoint(x: right, y: bottom))
+            mPath.lineWidth = 1.65
+            mPath.lineCapStyle = .round
+            mPath.lineJoinStyle = .round
+            mPath.stroke()
 
-        guard keepAwake else { return image }
-        // "Lit" variant: fill the drawn pixels with orange, preserving alpha.
-        let lit = image.copy() as! NSImage
-        lit.isTemplate = false
-        lit.lockFocus()
-        NSColor(red: 1.0, green: 0.6, blue: 0.1, alpha: 1.0).set()
-        NSRect(origin: .zero, size: lit.size).fill(using: .sourceAtop)
-        lit.unlockFocus()
-        return lit
+            return true
+        }
+
+        image.isTemplate = !keepAwake
+        return image
     }
 }

@@ -2,12 +2,14 @@
 //
 // make_icon.swift — renders the MeiMacPlus app icon (1024×1024 PNG).
 //
-// Design: minimal "liquid glass" — a light frosted plate, a thin progress
-// ring echoing the hold-to-quit countdown, and a small rounded "M+".
+// Design: modern macOS squircle on the standard 824pt grid — deep midnight
+// indigo-to-sapphire layered surface, recessed dark-glass dial, properly
+// stroked luminous cyan-to-violet hold-progress ring, and sculpted white "M+".
 //
 // Usage: swift make_icon.swift <output.png>
 
 import AppKit
+import CoreGraphics
 
 let arguments = CommandLine.arguments
 guard arguments.count == 2 else {
@@ -16,7 +18,7 @@ guard arguments.count == 2 else {
 }
 let outputURL = URL(fileURLWithPath: arguments[1])
 
-let canvas = 1024.0
+let canvas: CGFloat = 1024.0
 
 guard let rep = NSBitmapImageRep(
     bitmapDataPlanes: nil,
@@ -38,181 +40,260 @@ guard let nsContext = NSGraphicsContext(bitmapImageRep: rep) else {
 }
 NSGraphicsContext.current = nsContext
 let ctx = nsContext.cgContext
+ctx.setAllowsAntialiasing(true)
+ctx.setShouldAntialias(true)
+ctx.interpolationQuality = .high
 
-// MARK: Geometry (macOS icon grid: 824pt artwork on a 1024 canvas)
+let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-let margin = 100.0
-let plateRect = NSRect(x: margin, y: margin, width: canvas - margin * 2, height: canvas - margin * 2)
-let plateRadius = 186.0
+// MARK: Geometry (macOS icon grid: 824×824 artwork centered on 1024×1024)
+
+let margin: CGFloat = 100.0
+let plateRect = CGRect(x: margin, y: margin, width: canvas - margin * 2, height: canvas - margin * 2)
+let plateRadius: CGFloat = 186.0
 let platePath = NSBezierPath(roundedRect: plateRect, xRadius: plateRadius, yRadius: plateRadius)
+let plateCGPath = CGPath(roundedRect: plateRect, cornerWidth: plateRadius, cornerHeight: plateRadius, transform: nil)
 
-let center = NSPoint(x: canvas / 2, y: canvas / 2 + 14)
-let ringRadius = 232.0
+let center = CGPoint(x: canvas / 2, y: canvas / 2)
+let dialRadius: CGFloat = 292.0
+let ringRadius: CGFloat = 236.0
+let ringWidth: CGFloat = 34.0
 
 // MARK: 1. Plate drop shadow
 
 ctx.saveGState()
-ctx.setShadow(offset: CGSize(width: 0, height: -18), blur: 30,
-              color: CGColor(red: 0.28, green: 0.36, blue: 0.55, alpha: 0.30))
-NSColor(calibratedWhite: 1, alpha: 1).setFill()
-platePath.fill()
+ctx.setShadow(
+    offset: CGSize(width: 0, height: -20),
+    blur: 36,
+    color: CGColor(colorSpace: colorSpace, components: [0.04, 0.07, 0.18, 0.42])!
+)
+ctx.addPath(plateCGPath)
+ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.08, 0.11, 0.24, 1.0])!)
+ctx.fillPath()
 ctx.restoreGState()
 
-// MARK: 2. Frosted plate gradient
-
-let plateGradient = NSGradient(
-    colors: [
-        NSColor(calibratedRed: 0.985, green: 0.992, blue: 1.000, alpha: 1),
-        NSColor(calibratedRed: 0.918, green: 0.940, blue: 0.984, alpha: 1),
-        NSColor(calibratedRed: 0.845, green: 0.886, blue: 0.965, alpha: 1),
-        NSColor(calibratedRed: 0.790, green: 0.836, blue: 0.945, alpha: 1),
-    ],
-    atLocations: [0.0, 0.42, 0.80, 1.0],
-    colorSpace: NSColorSpace.deviceRGB
-)!
-plateGradient.draw(in: platePath, angle: -78)
-
-// MARK: 3. Top glass sheen
+// MARK: 2. Deep midnight-indigo to sapphire base gradient
 
 ctx.saveGState()
-platePath.addClip()
-let sheenRect = NSRect(x: plateRect.minX, y: plateRect.midY, width: plateRect.width, height: plateRect.height / 2)
-let sheen = NSGradient(
-    colors: [
-        NSColor(calibratedWhite: 1, alpha: 0.55),
-        NSColor(calibratedWhite: 1, alpha: 0.12),
-        NSColor(calibratedWhite: 1, alpha: 0.0),
-    ]
-)!
-sheen.draw(in: sheenRect, angle: -90)
+ctx.addPath(plateCGPath)
+ctx.clip()
 
-// Diagonal light streak across the upper-left of the plate.
-ctx.saveGState()
-let streak = NSBezierPath()
-streak.move(to: NSPoint(x: plateRect.minX, y: plateRect.maxY - 210))
-streak.line(to: NSPoint(x: plateRect.minX + 330, y: plateRect.maxY))
-streak.line(to: NSPoint(x: plateRect.minX + 520, y: plateRect.maxY))
-streak.line(to: NSPoint(x: plateRect.minX, y: plateRect.maxY - 400))
-streak.close()
-let streakGradient = NSGradient(
-    colors: [
-        NSColor(calibratedWhite: 1, alpha: 0.30),
-        NSColor(calibratedWhite: 1, alpha: 0.0),
-    ]
-)!
-ctx.setAlpha(0.8)
-streakGradient.draw(in: streak, angle: -30)
-ctx.restoreGState()
-ctx.restoreGState()
+let baseColors = [
+    CGColor(colorSpace: colorSpace, components: [0.11, 0.18, 0.42, 1.0])!, // top-left luminous navy
+    CGColor(colorSpace: colorSpace, components: [0.08, 0.12, 0.28, 1.0])!, // mid midnight indigo
+    CGColor(colorSpace: colorSpace, components: [0.05, 0.07, 0.18, 1.0])!, // bottom-right deep obsidian blue
+] as CFArray
+let baseGradient = CGGradient(colorsSpace: colorSpace, colors: baseColors, locations: [0.0, 0.52, 1.0])!
+ctx.drawLinearGradient(
+    baseGradient,
+    start: CGPoint(x: plateRect.minX + 80, y: plateRect.maxY),
+    end: CGPoint(x: plateRect.maxX - 80, y: plateRect.minY),
+    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+)
 
-// MARK: 4. Bottom inner rim
+// Subtle ambient cyan/violet aurora glow behind the dial
+let topGlowColors = [
+    CGColor(colorSpace: colorSpace, components: [0.22, 0.56, 1.0, 0.34])!,
+    CGColor(colorSpace: colorSpace, components: [0.36, 0.32, 0.96, 0.14])!,
+    CGColor(colorSpace: colorSpace, components: [0.10, 0.16, 0.40, 0.0])!,
+] as CFArray
+let topGlow = CGGradient(colorsSpace: colorSpace, colors: topGlowColors, locations: [0.0, 0.48, 1.0])!
+ctx.drawRadialGradient(
+    topGlow,
+    startCenter: CGPoint(x: center.x - 90, y: center.y + 150),
+    startRadius: 0,
+    endCenter: CGPoint(x: center.x - 40, y: center.y + 100),
+    endRadius: 460,
+    options: []
+)
 
-ctx.saveGState()
-platePath.addClip()
-let rim = NSBezierPath(roundedRect: plateRect.insetBy(dx: 2, dy: 2), xRadius: plateRadius, yRadius: plateRadius)
-rim.lineWidth = 8
-NSColor(calibratedRed: 0.45, green: 0.53, blue: 0.72, alpha: 0.16).setStroke()
-rim.stroke()
-ctx.restoreGState()
+let bottomGlowColors = [
+    CGColor(colorSpace: colorSpace, components: [0.46, 0.28, 0.98, 0.24])!,
+    CGColor(colorSpace: colorSpace, components: [0.20, 0.14, 0.50, 0.0])!,
+] as CFArray
+let bottomGlow = CGGradient(colorsSpace: colorSpace, colors: bottomGlowColors, locations: [0.0, 1.0])!
+ctx.drawRadialGradient(
+    bottomGlow,
+    startCenter: CGPoint(x: center.x + 150, y: center.y - 160),
+    startRadius: 0,
+    endCenter: CGPoint(x: center.x + 150, y: center.y - 160),
+    endRadius: 340,
+    options: []
+)
 
-// MARK: 5. Hairline highlights
+// Soft top glass specular sheen
+let sheenColors = [
+    CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.18])!,
+    CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.04])!,
+    CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.0])!,
+] as CFArray
+let sheenGradient = CGGradient(colorsSpace: colorSpace, colors: sheenColors, locations: [0.0, 0.45, 1.0])!
+ctx.drawLinearGradient(
+    sheenGradient,
+    start: CGPoint(x: center.x, y: plateRect.maxY),
+    end: CGPoint(x: center.x, y: plateRect.midY - 20),
+    options: []
+)
 
-let innerLine = NSBezierPath(roundedRect: plateRect.insetBy(dx: 1.5, dy: 1.5), xRadius: plateRadius - 1.5, yRadius: plateRadius - 1.5)
-innerLine.lineWidth = 3
-NSColor(calibratedWhite: 1, alpha: 0.65).setStroke()
-innerLine.stroke()
-
-// MARK: 6. Progress ring — track
-
-let trackColor = NSColor(calibratedRed: 0.36, green: 0.44, blue: 0.63, alpha: 0.14)
-let track = NSBezierPath(ovalIn: NSRect(
-    x: center.x - ringRadius, y: center.y - ringRadius,
-    width: ringRadius * 2, height: ringRadius * 2
-))
-track.lineWidth = 30
-trackColor.setStroke()
-track.stroke()
-
-// MARK: 7. Progress ring — arc with soft glow
-
-func ringArcPath(startAngle: CGFloat, endAngle: CGFloat) -> NSBezierPath {
-    // AppKit angles are degrees, counter-clockwise, 0° at 3 o'clock.
-    // We want a clockwise sweep starting at 12 o'clock.
-    let path = NSBezierPath()
-    path.appendArc(
-        withCenter: center, radius: ringRadius,
-        startAngle: startAngle, endAngle: endAngle, clockwise: true
-    )
-    return path
-}
-
-let arc = ringArcPath(startAngle: 90, endAngle: 90 - 268)
-
-ctx.saveGState()
-ctx.addPath(arc.cgPath)
-ctx.setLineCap(.round)
-ctx.setLineWidth(30)
-
-// Stroke the arc with a vertical gradient by clipping to it and drawing
-// gradient-filled copies (simplest: emulate with two passes).
-let ringBounds = arc.bounds.insetBy(dx: -20, dy: -20)
-let arcClip = arc.copy() as! NSBezierPath
-arcClip.lineWidth = 34
-arcClip.lineCapStyle = .round
-ctx.saveGState()
-arcClip.addClip()
-
-// Glow beneath.
-ctx.saveGState()
-ctx.setShadow(offset: .zero, blur: 34, color: CGColor(red: 0.35, green: 0.55, blue: 1.0, alpha: 0.65))
-NSColor(calibratedRed: 0.30, green: 0.50, blue: 0.95, alpha: 1).setStroke()
-arc.lineWidth = 30
-arc.stroke()
 ctx.restoreGState()
 
-// Gradient over the glow.
-let ringGradient = NSGradient(
-    colors: [
-        NSColor(calibratedRed: 0.52, green: 0.71, blue: 1.00, alpha: 1),
-        NSColor(calibratedRed: 0.33, green: 0.53, blue: 0.97, alpha: 1),
-        NSColor(calibratedRed: 0.24, green: 0.40, blue: 0.90, alpha: 1),
-    ],
-    atLocations: [0.0, 0.55, 1.0],
-    colorSpace: NSColorSpace.deviceRGB
-)!
-ringGradient.draw(in: ringBounds, angle: -90)
+// MARK: 3. Crisp inner specular rim on squircle
 
-ctx.restoreGState() // arc clip
-ctx.restoreGState() // glow save
+ctx.saveGState()
+ctx.addPath(plateCGPath)
+ctx.clip()
+let innerRimRect = plateRect.insetBy(dx: 2.0, dy: 2.0)
+let innerRimPath = CGPath(roundedRect: innerRimRect, cornerWidth: plateRadius - 2, cornerHeight: plateRadius - 2, transform: nil)
+let rimStroke = innerRimPath.copy(strokingWithWidth: 4.0, lineCap: .round, lineJoin: .round, miterLimit: 4)
+ctx.addPath(rimStroke)
+ctx.clip()
+let rimColors = [
+    CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.42])!,
+    CGColor(colorSpace: colorSpace, components: [0.65, 0.80, 1.0, 0.14])!,
+    CGColor(colorSpace: colorSpace, components: [0.40, 0.52, 0.90, 0.22])!,
+] as CFArray
+let rimGrad = CGGradient(colorsSpace: colorSpace, colors: rimColors, locations: [0.0, 0.55, 1.0])!
+ctx.drawLinearGradient(
+    rimGrad,
+    start: CGPoint(x: center.x, y: plateRect.maxY),
+    end: CGPoint(x: center.x, y: plateRect.minY),
+    options: []
+)
+ctx.restoreGState()
 
-// Round end caps on top of the gradient.
-for angle in [90.0, 90.0 - 268.0] {
-    let rad = angle * .pi / 180
-    let dotCenter = NSPoint(x: center.x + cos(rad) * ringRadius, y: center.y + sin(rad) * ringRadius)
-    let dot = NSBezierPath(ovalIn: NSRect(x: dotCenter.x - 15, y: dotCenter.y - 15, width: 30, height: 30))
-    NSColor(calibratedRed: 0.50, green: 0.69, blue: 1.00, alpha: 1).setFill()
-    dot.fill()
-}
+// MARK: 4. Recessed glass dial behind the progress ring
 
-// MARK: 8. The "M+"
+let dialRect = CGRect(x: center.x - dialRadius, y: center.y - dialRadius, width: dialRadius * 2, height: dialRadius * 2)
+let dialPath = CGPath(ellipseIn: dialRect, transform: nil)
 
-let glyphDescriptor = NSFont.systemFont(ofSize: 1, weight: .semibold)
-    .fontDescriptor
-    .withDesign(.rounded)
-let glyphFont = glyphDescriptor.flatMap { NSFont(descriptor: $0, size: 185) }
-let glyphAttributes: [NSAttributedString.Key: Any] = [
-    .font: glyphFont ?? NSFont.systemFont(ofSize: 185, weight: .semibold),
-    .foregroundColor: NSColor(calibratedRed: 0.13, green: 0.17, blue: 0.29, alpha: 0.93),
-]
-let glyphString = NSAttributedString(string: "M+", attributes: glyphAttributes)
-let glyphSize = glyphString.size()
-// Optical centering: the "+" makes the pair slightly top-heavy; nudge down.
-glyphString.draw(at: NSPoint(
-    x: center.x - glyphSize.width / 2,
-    y: center.y - glyphSize.height / 2 - 8
-))
+ctx.saveGState()
+ctx.addPath(dialPath)
+ctx.clip()
+let dialColors = [
+    CGColor(colorSpace: colorSpace, components: [0.06, 0.09, 0.21, 0.72])!,
+    CGColor(colorSpace: colorSpace, components: [0.10, 0.15, 0.32, 0.52])!,
+] as CFArray
+let dialGrad = CGGradient(colorsSpace: colorSpace, colors: dialColors, locations: [0.0, 1.0])!
+ctx.drawLinearGradient(
+    dialGrad,
+    start: CGPoint(x: center.x, y: dialRect.maxY),
+    end: CGPoint(x: center.x, y: dialRect.minY),
+    options: []
+)
+ctx.restoreGState()
 
-// MARK: 9. Export
+// Subtle hairline ring around the dial
+ctx.saveGState()
+ctx.addPath(dialPath)
+ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.10])!)
+ctx.setLineWidth(2.5)
+ctx.strokePath()
+ctx.restoreGState()
+
+// MARK: 5. Progress ring track (full 360° recessed groove)
+
+let trackRect = CGRect(x: center.x - ringRadius, y: center.y - ringRadius, width: ringRadius * 2, height: ringRadius * 2)
+ctx.saveGState()
+ctx.addEllipse(in: trackRect)
+ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.11])!)
+ctx.setLineWidth(ringWidth)
+ctx.strokePath()
+ctx.restoreGState()
+
+// MARK: 6. Luminous 270° open progress arc (matches menu bar mark)
+
+let arcPath = CGMutablePath()
+// CoreGraphics angles in radians: 0 is 3 o'clock, pi/2 is 12 o'clock.
+// Leave the top-right quadrant (approx 8°..92°) open for the glowing "+".
+let startAngle: CGFloat = 8.0 * .pi / 180.0
+let endAngle: CGFloat = 92.0 * .pi / 180.0
+arcPath.addArc(center: center, radius: ringRadius, startAngle: startAngle, endAngle: endAngle, clockwise: true)
+
+let strokedArc = arcPath.copy(strokingWithWidth: ringWidth, lineCap: .round, lineJoin: .round, miterLimit: 4)
+
+// Outer soft neon glow
+ctx.saveGState()
+ctx.setShadow(
+    offset: .zero,
+    blur: 32,
+    color: CGColor(colorSpace: colorSpace, components: [0.24, 0.72, 1.0, 0.72])!
+)
+ctx.addPath(strokedArc)
+ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.28, 0.68, 1.0, 1.0])!)
+ctx.fillPath()
+ctx.restoreGState()
+
+// Multi-stop electric cyan → azure → indigo-violet gradient clipped strictly to the stroked ring
+ctx.saveGState()
+ctx.addPath(strokedArc)
+ctx.clip()
+let ringColors = [
+    CGColor(colorSpace: colorSpace, components: [0.40, 0.92, 1.00, 1.0])!, // bright cyan highlight
+    CGColor(colorSpace: colorSpace, components: [0.24, 0.62, 1.00, 1.0])!, // Apple electric blue
+    CGColor(colorSpace: colorSpace, components: [0.54, 0.42, 1.00, 1.0])!, // luminous violet tail
+] as CFArray
+let ringGrad = CGGradient(colorsSpace: colorSpace, colors: ringColors, locations: [0.0, 0.52, 1.0])!
+ctx.drawLinearGradient(
+    ringGrad,
+    start: CGPoint(x: center.x - ringRadius, y: center.y + ringRadius),
+    end: CGPoint(x: center.x + ringRadius, y: center.y - ringRadius),
+    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+)
+ctx.restoreGState()
+
+// MARK: 7. Glowing "+" tucked into the top-right open notch
+
+let plusCenter = CGPoint(x: center.x + 170.0, y: center.y + 170.0)
+let plusArm: CGFloat = 66.0
+let plusPath = CGMutablePath()
+plusPath.move(to: CGPoint(x: plusCenter.x - plusArm, y: plusCenter.y))
+plusPath.addLine(to: CGPoint(x: plusCenter.x + plusArm, y: plusCenter.y))
+plusPath.move(to: CGPoint(x: plusCenter.x, y: plusCenter.y - plusArm))
+plusPath.addLine(to: CGPoint(x: plusCenter.x, y: plusCenter.y + plusArm))
+let strokedPlus = plusPath.copy(strokingWithWidth: 34.0, lineCap: .round, lineJoin: .round, miterLimit: 4)
+
+ctx.saveGState()
+ctx.setShadow(
+    offset: .zero,
+    blur: 26,
+    color: CGColor(colorSpace: colorSpace, components: [0.35, 0.88, 1.0, 0.78])!
+)
+ctx.addPath(strokedPlus)
+ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.48, 0.92, 1.0, 1.0])!)
+ctx.fillPath()
+ctx.restoreGState()
+
+// MARK: 8. Sculpted white geometric "M" centered inside the ring
+
+let mW: CGFloat = 196.0
+let mH: CGFloat = 188.0
+let mLeft = center.x - mW / 2.0 - 4.0
+let mRight = center.x + mW / 2.0 - 4.0
+let mBottom = center.y - mH / 2.0 - 6.0
+let mTop = center.y + mH / 2.0 - 6.0
+let mMidX = (mLeft + mRight) / 2.0
+let mMidY = mBottom + mH * 0.36
+
+let mPath = CGMutablePath()
+mPath.move(to: CGPoint(x: mLeft, y: mBottom))
+mPath.addLine(to: CGPoint(x: mLeft, y: mTop))
+mPath.addLine(to: CGPoint(x: mMidX, y: mMidY))
+mPath.addLine(to: CGPoint(x: mRight, y: mTop))
+mPath.addLine(to: CGPoint(x: mRight, y: mBottom))
+let strokedM = mPath.copy(strokingWithWidth: 38.0, lineCap: .round, lineJoin: .round, miterLimit: 4)
+
+ctx.saveGState()
+ctx.setShadow(
+    offset: CGSize(width: 0, height: -10),
+    blur: 22,
+    color: CGColor(colorSpace: colorSpace, components: [0.02, 0.05, 0.16, 0.60])!
+)
+ctx.addPath(strokedM)
+ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 1.0])!)
+ctx.fillPath()
+ctx.restoreGState()
+
+// MARK: 8. Export
 
 NSGraphicsContext.restoreGraphicsState()
 NSGraphicsContext.current = nil

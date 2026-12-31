@@ -32,7 +32,7 @@ let expectedClientIdentifier = "com.meimacplus.MeiMacPlus"
 
 /// Bump to force a reinstall when the app notices a stale helper.
 /// (Must mirror KeepAwakeManager.expectedHelperVersion in the app target.)
-let helperVersion = "1.2.1"
+let helperVersion = "1.2.2"
 
 // MARK: - XPC protocol (mirrored in the app target's KeepAwakeManager.swift)
 
@@ -121,40 +121,63 @@ func runPMSet(_ arguments: [String]) -> PMSetOutcome {
 // MARK: - XPC service
 
 final class HelperService: NSObject, MeiHelperProtocol {
+    /// Serializes all `pmset` writes and read-backs across concurrent XPC
+    /// connections so rapid toggles cannot interleave `pmset -a disablesleep`
+    /// and `pmset -g`.
+    private static let pmsetQueue = DispatchQueue(label: "com.meimacplus.helper.pmset")
+
     func version(reply: @escaping (String) -> Void) {
         reply(helperVersion)
     }
 
     func setDisablesSleep(_ value: Bool, reply: @escaping (Bool, Bool, String?) -> Void) {
-        let setResult = runPMSet(["-a", "disablesleep", value ? "1" : "0"])
-        if case .failed(let failure) = setResult {
-            reply(false, false, failure)
-            return
+        Self.pmsetQueue.async {
+            let setResult = runPMSet(["-a", "disablesleep", value ? "1" : "0"])
+            if case .failed(let failure) = setResult {
+                reply(false, false, failure)
+                return
+            }
+            guard case .ok(let setExit, _) = setResult, setExit == 0 else {
+                reply(false, false, "pmset exited with non-zero status")
+                return
+            }
+            // Read back and report the actual system state, not the request.
+            // Retry briefly in case powerd/cfprefsd takes a moment to reflect
+            // the new value.
+            var lastParsed: Bool?
+            for attempt in 0..<3 {
+                let check = runPMSet(["-g"])
+                if case .ok(_, let output) = check,
+                   let parsed = parseDisablesSleep(pmsetOutput: output) {
+                    lastParsed = parsed
+                    if parsed == value {
+                        reply(true, parsed, nil)
+                        return
+                    }
+                }
+                if attempt < 2 {
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+            }
+            guard let parsed = lastParsed else {
+                reply(false, false, "could not read back pmset state")
+                return
+            }
+            reply(false, parsed, "system state did not change")
         }
-        guard case .ok(let setExit, _) = setResult, setExit == 0 else {
-            reply(false, false, "pmset exited with non-zero status")
-            return
-        }
-        // Read back and report the actual system state, not the request.
-        let check = runPMSet(["-g"])
-        guard case .ok(_, let output) = check,
-              let parsed = parseDisablesSleep(pmsetOutput: output)
-        else {
-            reply(false, false, "could not read back pmset state")
-            return
-        }
-        reply(parsed == value, parsed, parsed == value ? nil : "system state did not change")
     }
 
     func readDisablesSleep(reply: @escaping (Bool, Bool) -> Void) {
-        let check = runPMSet(["-g"])
-        guard case .ok(_, let output) = check,
-              let parsed = parseDisablesSleep(pmsetOutput: output)
-        else {
-            reply(false, false)
-            return
+        Self.pmsetQueue.async {
+            let check = runPMSet(["-g"])
+            guard case .ok(_, let output) = check,
+                  let parsed = parseDisablesSleep(pmsetOutput: output)
+            else {
+                reply(false, false)
+                return
+            }
+            reply(true, parsed)
         }
-        reply(true, parsed)
     }
 
     func getScreenLock(reply: @escaping (String) -> Void) {

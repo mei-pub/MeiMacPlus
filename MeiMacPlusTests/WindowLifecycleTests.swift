@@ -140,6 +140,23 @@ final class WindowLifecycleTests: XCTestCase {
         XCTAssertFalse(window.isVisible, "the next Esc closes the window")
     }
 
+    func testEscapeIsSuppressedWhileHotkeyRecording() {
+        let window = ghostWindow()
+        opened.append(window)
+        WindowEscapeCloser.attach(to: window)
+        window.orderBack(nil)
+
+        WindowEscapeCloser.isSuppressed = true
+        defer { WindowEscapeCloser.isSuppressed = false }
+
+        NSApp.sendEvent(escape(in: window))
+        XCTAssertTrue(window.isVisible, "Esc must not close window while suppressed for hotkey recording")
+
+        WindowEscapeCloser.isSuppressed = false
+        NSApp.sendEvent(escape(in: window))
+        XCTAssertFalse(window.isVisible, "Esc closes window once suppression ends")
+    }
+
     // MARK: - Refresh timers
 
     func testConsoleRefreshFollowsTheWindowAcrossAReopen() {
@@ -212,5 +229,67 @@ final class WindowLifecycleTests: XCTestCase {
         DroppedWindowRestore.restore(before)
 
         XCTAssertFalse(cached.isVisible, "a window the user closed must not surface")
+    }
+
+    func testSnapshotRestoreBringsBackDroppedWindowAndFrame() {
+        let win = ghostWindow()
+        opened.append(win)
+        let originalFrame = NSRect(x: 120, y: 120, width: 320, height: 240)
+        win.setFrame(originalFrame, display: false)
+        win.orderBack(nil)
+
+        let snapshots = DroppedWindowRestore.capture([win])
+        XCTAssertEqual(snapshots.count, 1)
+
+        // Simulate display reconfiguration dropping the window and moving it off-screen.
+        win.setFrame(NSRect(x: -5000, y: -5000, width: 320, height: 240), display: false)
+        win.orderOut(nil)
+
+        DroppedWindowRestore.restoreSnapshots(snapshots, avoidingDisplayID: nil)
+        XCTAssertTrue(win.isVisible, "dropped window must become visible again")
+        XCTAssertEqual(win.frame, originalFrame, "window relocated off-screen must return to saved frame")
+    }
+
+    // MARK: - Automatic Dock policy
+
+    func testDockPolicyFollowsWindowVisibility() {
+        let closed = ghostWindow()
+        let open = ghostWindow()
+        opened += [closed, open]
+
+        XCTAssertEqual(
+            DroppedWindowRestore.activationPolicy(for: [closed, open]),
+            .accessory,
+            "no open windows -> menu bar only"
+        )
+
+        open.orderBack(nil)
+        XCTAssertEqual(
+            DroppedWindowRestore.activationPolicy(for: [closed, open]),
+            .regular,
+            "open window -> Dock icon visible"
+        )
+        XCTAssertEqual(
+            DroppedWindowRestore.activationPolicy(for: [closed, open], excluding: open),
+            .accessory,
+            "closing the last open window -> back to menu bar only"
+        )
+    }
+
+    // MARK: - Popover screen clamping
+
+    func testPopoverFrameClampsWithinScreenBounds() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // Overflowing right edge (status item near top-right corner)
+        let rightOverflow = NSRect(x: 1300, y: 400, width: 304, height: 460)
+        let clampedRight = MenuBarController.clampedPopoverFrame(rightOverflow, within: screen, margin: 8)
+        XCTAssertLessThanOrEqual(clampedRight.maxX, screen.maxX - 8)
+        XCTAssertGreaterThanOrEqual(clampedRight.minX, screen.minX + 8)
+
+        // Overflowing bottom edge
+        let bottomOverflow = NSRect(x: 500, y: -40, width: 304, height: 460)
+        let clampedBottom = MenuBarController.clampedPopoverFrame(bottomOverflow, within: screen, margin: 8)
+        XCTAssertGreaterThanOrEqual(clampedBottom.minY, screen.minY + 8)
     }
 }
