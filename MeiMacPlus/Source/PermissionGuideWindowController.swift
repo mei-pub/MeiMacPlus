@@ -88,49 +88,66 @@ struct PermissionGuideView: View {
     }
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image(nsImage: appIcon)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 96, height: 96)
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                Image(nsImage: appIcon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 56, height: 56)
 
-            Text(L("permission.heading"))
-                .font(.system(size: 17, weight: .semibold))
-
-            VStack(alignment: .leading, spacing: 12) {
-                step(number: 1, text: L("permission.step1"))
-                step(number: 2, text: L("permission.step2"))
-                step(number: 3, text: L("permission.step3"))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("permission.heading"))
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(L("permission.reason"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(.horizontal, 8)
 
-            Text(L("permission.reason"))
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
+            SurfaceCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    step(number: "1", color: Color(nsColor: .controlAccentColor), text: L("permission.step1"))
+                    CardDivider()
+                    step(number: "2", color: Color(nsColor: .controlAccentColor), text: L("permission.step2"))
+                    CardDivider()
+                    step(number: "✓", color: .green, text: L("permission.step3"))
+                }
+                .padding(.vertical, 12)
+            }
 
-            HStack(spacing: 12) {
-                Button(L("permission.openSettings")) { model.openSystemSettings() }
-                    .keyboardShortcut(.defaultAction)
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(model.isTrusted ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(model.isTrusted ? L("settings.behavior.ax.ok") : L("permission.listening"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
                 Button(L("permission.recheck")) { model.recheck() }
+                Button(L("permission.openSettings")) { model.openSystemSettings() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
-            .padding(.top, 4)
         }
-        .padding(28)
+        .padding(24)
         .frame(width: 480)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func step(number: Int, text: String) -> some View {
+    private func step(number: String, color: Color, text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(verbatim: "\(number)")
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
+            Text(verbatim: number)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
                 .frame(width: 20, height: 20)
-                .background(Circle().fill(Color(nsColor: .controlAccentColor)))
+                .background(Circle().fill(color))
             Text(text)
-                .font(.system(size: 13))
+                .font(.system(size: 12))
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.horizontal, 14)
     }
 }

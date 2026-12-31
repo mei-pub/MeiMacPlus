@@ -125,34 +125,51 @@ struct ConsoleAppearance: Equatable {
 
 private struct ScriptConsoleView: View {
     @ObservedObject var viewModel: ScriptConsoleViewModel
+    @ObservedObject private var settings = AppSettings.shared
     @State private var input = ""
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                if viewModel.running {
-                    Label(L("scriptconsole.status.running"), systemImage: "checkmark.circle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.green)
-                } else {
-                    Label(L("scriptconsole.status.stopped"), systemImage: "pause.circle")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+            // Unified Toolbar Header
+            HStack(spacing: 10) {
+                StatusPill(
+                    text: viewModel.running
+                        ? L("scriptconsole.status.running")
+                        : L("scriptconsole.status.stopped"),
+                    color: viewModel.running ? .green : .secondary
+                )
                 Spacer()
+                Button {
+                    settings.consoleOnTop.toggle()
+                } label: {
+                    Label(L("scriptconsole.pin"), systemImage: settings.consoleOnTop ? "pin.fill" : "pin")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .controlSize(.small)
+                .tint(settings.consoleOnTop ? .accentColor : .secondary)
+
+                Button(L("scriptconsole.reload")) {
+                    (NSApp.delegate as? AppDelegate)?.reloadScripts()
+                }
+                .controlSize(.small)
+
                 Button(L("scriptconsole.clear")) { viewModel.clear() }
+                    .controlSize(.small)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.bar)
+
+            Divider()
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 3) {
                         ForEach(viewModel.records) { record in
-                            HStack(alignment: .top, spacing: 8) {
+                            HStack(alignment: .top, spacing: 10) {
                                 Text(record.time, style: .time)
                                     .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondary.opacity(0.8))
                                     .frame(width: 62, alignment: .trailing)
                                 Text(record.text)
                                     .font(viewModel.appearance.font.map { Font($0) } ?? .system(size: 12, design: .monospaced))
@@ -160,11 +177,11 @@ private struct ScriptConsoleView: View {
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                             .id(record.id)
                         }
                     }
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 10)
                 }
                 .background(Color(nsColor: .textBackgroundColor))
                 .onChange(of: viewModel.records.count) { _ in
@@ -174,16 +191,24 @@ private struct ScriptConsoleView: View {
                 }
             }
 
+            Divider()
+
             HStack(spacing: 8) {
                 Text("›")
-                    .font(.system(size: 14, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 15, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color.accentColor)
                 TextField(L("scriptconsole.placeholder"), text: $input)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
                     .onSubmit(submit)
                 Button(L("scriptconsole.run"), action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(12)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color(nsColor: .controlBackgroundColor))
         }
         .frame(minWidth: 520, minHeight: 340)
     }
