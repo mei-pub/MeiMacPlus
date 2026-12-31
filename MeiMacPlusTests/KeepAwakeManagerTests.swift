@@ -99,3 +99,161 @@ final class ScreenLockParsingTests: XCTestCase {
         XCTAssertEqual(KeepAwakeManager.ScreenLockState.unknown.modeArgument, "immediate")
     }
 }
+
+@MainActor
+final class KeepAwakeCoordinatorTests: XCTestCase {
+
+    private enum FakeError: Error { case boom }
+
+    func testRapidToggleRunsSeriallyAndConvergesOnLatest() async {
+        var activeCount = 0
+        var maxConcurrent = 0
+        var applied: [Bool] = []
+        var succeeded: [Bool] = []
+        var errors: [Bool] = []
+
+        var firstContinuation: CheckedContinuation<Void, Error>?
+        let firstStarted = expectation(description: "first apply started")
+        let settled = expectation(description: "coordinator settled")
+
+        let coordinator = KeepAwakeCoordinator(
+            apply: { desired in
+                activeCount += 1
+                maxConcurrent = max(maxConcurrent, activeCount)
+                applied.append(desired)
+                defer { activeCount -= 1 }
+                if applied.count == 1 {
+                    firstStarted.fulfill()
+                    try await withCheckedThrowingContinuation { cont in
+                        firstContinuation = cont
+                    }
+                }
+            },
+            onSuccess: { final in
+                succeeded.append(final)
+                settled.fulfill()
+            },
+            onError: { failed, _ in
+                errors.append(failed)
+            }
+        )
+
+        coordinator.request(false)
+        await fulfillment(of: [firstStarted], timeout: 1.0)
+
+        // Rapid second toggle while the first is still in flight.
+        coordinator.request(true)
+        XCTAssertTrue(coordinator.isApplying)
+        XCTAssertEqual(applied, [false])
+
+        firstContinuation?.resume()
+        await fulfillment(of: [settled], timeout: 1.0)
+
+        XCTAssertEqual(maxConcurrent, 1, "apply calls must never overlap")
+        XCTAssertEqual(applied, [false, true])
+        XCTAssertEqual(succeeded, [true])
+        XCTAssertTrue(errors.isEmpty)
+        XCTAssertFalse(coordinator.isApplying)
+    }
+
+    func testTripleToggleBackToOriginalSkipsRedundantApply() async {
+        var applied: [Bool] = []
+        var succeeded: [Bool] = []
+
+        var firstContinuation: CheckedContinuation<Void, Error>?
+        let firstStarted = expectation(description: "first apply started")
+        let settled = expectation(description: "coordinator settled")
+
+        let coordinator = KeepAwakeCoordinator(
+            apply: { desired in
+                applied.append(desired)
+                if applied.count == 1 {
+                    firstStarted.fulfill()
+                    try await withCheckedThrowingContinuation { cont in
+                        firstContinuation = cont
+                    }
+                }
+            },
+            onSuccess: { final in
+                succeeded.append(final)
+                settled.fulfill()
+            },
+            onError: { _, _ in
+                XCTFail("unexpected error")
+            }
+        )
+
+        coordinator.request(false)
+        await fulfillment(of: [firstStarted], timeout: 1.0)
+
+        coordinator.request(true)
+        coordinator.request(false)
+        firstContinuation?.resume()
+        await fulfillment(of: [settled], timeout: 1.0)
+
+        XCTAssertEqual(applied, [false])
+        XCTAssertEqual(succeeded, [false])
+    }
+
+    func testStaleFailureIsIgnoredWhenNewerRequestIsPending() async {
+        var applied: [Bool] = []
+        var succeeded: [Bool] = []
+        var errors: [Bool] = []
+
+        var firstContinuation: CheckedContinuation<Void, Error>?
+        let firstStarted = expectation(description: "first apply started")
+        let settled = expectation(description: "coordinator settled")
+
+        let coordinator = KeepAwakeCoordinator(
+            apply: { desired in
+                applied.append(desired)
+                if applied.count == 1 {
+                    firstStarted.fulfill()
+                    try await withCheckedThrowingContinuation { cont in
+                        firstContinuation = cont
+                    }
+                }
+            },
+            onSuccess: { final in
+                succeeded.append(final)
+                settled.fulfill()
+            },
+            onError: { failed, _ in
+                errors.append(failed)
+            }
+        )
+
+        coordinator.request(false)
+        await fulfillment(of: [firstStarted], timeout: 1.0)
+        coordinator.request(true)
+
+        // First (now stale) request fails; coordinator must not report error
+        // and must proceed to apply the newer `true` request.
+        firstContinuation?.resume(throwing: FakeError.boom)
+        await fulfillment(of: [settled], timeout: 1.0)
+
+        XCTAssertEqual(applied, [false, true])
+        XCTAssertEqual(succeeded, [true])
+        XCTAssertTrue(errors.isEmpty)
+    }
+
+    func testSingleFailureReportsErrorWithFailedDesiredState() async {
+        var errors: [Bool] = []
+        let failed = expectation(description: "error reported")
+
+        let coordinator = KeepAwakeCoordinator(
+            apply: { _ in throw FakeError.boom },
+            onSuccess: { _ in XCTFail("unexpected success") },
+            onError: { desired, _ in
+                errors.append(desired)
+                failed.fulfill()
+            }
+        )
+
+        coordinator.request(true)
+        await fulfillment(of: [failed], timeout: 1.0)
+
+        XCTAssertEqual(errors, [true])
+        XCTAssertFalse(coordinator.isApplying)
+    }
+}

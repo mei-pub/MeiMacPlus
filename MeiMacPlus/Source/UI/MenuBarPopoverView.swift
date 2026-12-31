@@ -222,6 +222,7 @@ struct MenuBarPopoverView: View {
         }
         .padding(14)
         .frame(width: 304)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             model.refresh()
         }
@@ -231,14 +232,10 @@ struct MenuBarPopoverView: View {
 
     private var header: some View {
         HStack(spacing: 9) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(LinearGradient(colors: [.blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
-                Text("M+")
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 26, height: 26)
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 28, height: 28)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("MeiMacPlus")
@@ -342,6 +339,7 @@ struct MenuBarPopoverView: View {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(isOn ? tint.opacity(0.32) : Color.primary.opacity(0.08), lineWidth: 1)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)

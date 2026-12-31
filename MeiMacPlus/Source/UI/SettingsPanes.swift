@@ -62,7 +62,8 @@ struct DetailPaneCanvas<Content: View>: View {
             .frame(maxWidth: UIMetrics.detailMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.horizontal, 26)
-            .padding(.vertical, 22)
+            .padding(.top, 8)
+            .padding(.bottom, 22)
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -146,32 +147,11 @@ struct OverviewSettingsPane: View {
                                 }
                             }
                     }
-
-                    SettingRow(
-                        L("settings.behavior.menuIcon"),
-                        subtitle: L("settings.behavior.menuIcon.sub"),
-                        showsTopDivider: true
-                    ) {
-                        Toggle("", isOn: $settings.menuBarIconVisible)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .disabled(!settings.dockIconVisible)
-                            .help(settings.dockIconVisible ? "" : L("settings.behavior.menuIcon.disabled"))
-                    }
-
-                    SettingRow(
-                        L("settings.behavior.dock"),
-                        subtitle: L("settings.behavior.dock.sub"),
-                        showsTopDivider: true
-                    ) {
-                        Toggle("", isOn: $settings.dockIconVisible)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
                 }
             }
+        }
+        .onAppear {
+            launchAtLogin = LoginItemManager.isEnabled
         }
     }
 
@@ -686,7 +666,8 @@ struct SpoonsSettingsPane: View {
             SpoonsManagerCard()
         }
         .padding(.horizontal, 26)
-        .padding(.vertical, 22)
+        .padding(.top, 8)
+        .padding(.bottom, 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
     }

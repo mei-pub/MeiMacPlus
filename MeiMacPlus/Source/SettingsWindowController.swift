@@ -56,7 +56,15 @@ struct SettingsView: View {
         HStack(spacing: 0) {
             sidebar
             Divider()
-            detailPane
+            VStack(spacing: 0) {
+                // Keep interactive detail controls strictly below the
+                // transparent fullSizeContentView titlebar drag region so
+                // top-row toggles and buttons always receive clicks.
+                Color.clear
+                    .frame(height: 32)
+                detailPane
+            }
+            .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: UIMetrics.windowMinSize.width, minHeight: UIMetrics.windowMinSize.height)
         .onAppear {

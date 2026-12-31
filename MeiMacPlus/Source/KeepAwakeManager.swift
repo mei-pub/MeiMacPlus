@@ -51,7 +51,7 @@ final class KeepAwakeManager {
     /// Must mirror `helperVersion` in MeiMacPlusHelper/Source/main.swift.
     /// A mismatch triggers an in-place upgrade (one admin prompt) on the
     /// next toggle.
-    nonisolated static let expectedHelperVersion = "1.2.1"
+    nonisolated static let expectedHelperVersion = "1.2.2"
 
     // MARK: - Reading system state (unprivileged)
 
@@ -128,6 +128,14 @@ final class KeepAwakeManager {
         }
     }
 
+    /// Re-applies `disablesleep` through an already-installed helper without
+    /// ever triggering an administrator password prompt. Used by the drift
+    /// watchdog when macOS or another tool resets `SleepDisabled`.
+    func reapplySilently(_ enabled: Bool) async -> Bool {
+        guard let (ok, _, _) = await helperSet(enabled) else { return false }
+        return ok
+    }
+
     // MARK: - Display sleep assertion (open-lid "screen stays on")
 
     /// The pmset flag only blocks *system* sleep; with the lid open the
@@ -142,6 +150,8 @@ final class KeepAwakeManager {
     /// own schedule, while the lid-close behavior (pmset, persistent)
     /// remains.
     private var displayAssertion: IOPMAssertionID?
+
+    var isDisplaySleepAssertionActive: Bool { displayAssertion != nil }
 
     func setDisplaySleepAssertion(_ on: Bool) {
         if on {
@@ -443,6 +453,74 @@ final class KeepAwakeManager {
                 return
             }
             invoke(proxy) { finish($0) }
+        }
+    }
+}
+
+/// Serializes keep-awake toggle requests and coalesces rapid clicks to the
+/// latest desired state. Prevents concurrent XPC/`pmset` calls from racing
+/// each other and ensures stale intermediate failures never revert a newer
+/// user intent.
+@MainActor
+final class KeepAwakeCoordinator {
+    typealias ApplyAction = @MainActor (Bool) async throws -> Void
+    typealias SuccessAction = @MainActor (Bool) -> Void
+    typealias ErrorAction = @MainActor (Bool, Error) -> Void
+
+    private let applyAction: ApplyAction
+    private let onSuccess: SuccessAction
+    private let onError: ErrorAction
+
+    private(set) var isApplying = false
+    private var pendingDesired: Bool?
+
+    init(
+        apply: @escaping ApplyAction,
+        onSuccess: @escaping SuccessAction,
+        onError: @escaping ErrorAction
+    ) {
+        self.applyAction = apply
+        self.onSuccess = onSuccess
+        self.onError = onError
+    }
+
+    func request(_ desired: Bool) {
+        if isApplying {
+            pendingDesired = desired
+            return
+        }
+        run(desired)
+    }
+
+    private func run(_ desired: Bool) {
+        isApplying = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var current = desired
+            while true {
+                do {
+                    try await self.applyAction(current)
+                    if let next = self.pendingDesired {
+                        self.pendingDesired = nil
+                        if next != current {
+                            current = next
+                            continue
+                        }
+                    }
+                    self.isApplying = false
+                    self.onSuccess(current)
+                    return
+                } catch {
+                    if let next = self.pendingDesired {
+                        self.pendingDesired = nil
+                        current = next
+                        continue
+                    }
+                    self.isApplying = false
+                    self.onError(current, error)
+                    return
+                }
+            }
         }
     }
 }
